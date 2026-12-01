@@ -6,6 +6,9 @@ arrival shapes, daily traffic) stay fixed from sources, and outputs are never ed
 Type shares are fitted so total hourly traffic matches Popular Times; willingness-to-pay
 level and spread and basket size are grid-searched against the report-card bands, with bake
 quantities re-derived from the supply ratio for every candidate. Every candidate is logged.
+The band score can be restricted to a chosen list of metrics (tuned_metrics); the others are still
+computed and logged. Single-type scenarios work (the type's share is 1.0), and products are baked
+only on the weekdays they are on the menu.
 """
 
 from __future__ import annotations
@@ -19,7 +22,7 @@ from scipy.optimize import nnls
 
 from bakery_sim.config import DAYS_OF_WEEK, Scenario
 from bakery_sim.pricing import FixedPricePolicy
-from bakery_sim.report_card import compute_metrics
+from bakery_sim.report_card import ELASTICITY_DAYS, METRICS, compute_metrics
 from bakery_sim.simulator import simulate, simulate_history
 
 CALIBRATED_INPUTS = ["type_share", "wtp_level_scale", "wtp_spread_scale", "basket_scale", "bake_quantities"]
@@ -88,16 +91,22 @@ def estimate_full_price_demand(scenario: Scenario, n_days: int = 28) -> pd.DataF
     units_per_day = fresh_sales.groupby(["day_of_week", "product_id", "day_index"])["sold_units"].sum()
     mean_units = units_per_day.groupby(["day_of_week", "product_id"]).mean().unstack("product_id")
     product_ids = [product.product_id for product in scenario.products]
-    return mean_units.reindex(index=DAYS_OF_WEEK, columns=product_ids)
+    mean_units = mean_units.reindex(index=DAYS_OF_WEEK, columns=product_ids)
+    for product in scenario.products:
+        off_menu_days = [day for day in DAYS_OF_WEEK if day not in product.available_days]
+        mean_units.loc[off_menu_days, product.product_id] = 0.0
+    return mean_units
 
 
 def set_bake_quantities(scenario: Scenario, supply_ratio: float | None = None, n_days: int = 28) -> Scenario:
-    """Scenario with bake_quantities = round(supply_ratio * full-price demand) per day of week."""
+    """Scenario with bake_quantities = round(supply_ratio * full-price demand), 0 on days a product is off the menu."""
     ratio = scenario.supply_ratio if supply_ratio is None else supply_ratio
     mean_demand = estimate_full_price_demand(scenario, n_days=n_days)
     bake_quantities = {
         day_of_week: {
             product_id: int(round(ratio * mean_demand.loc[day_of_week, product_id]))
+            if day_of_week in scenario.product(product_id).available_days
+            else 0
             for product_id in mean_demand.columns
         }
         for day_of_week in DAYS_OF_WEEK
@@ -108,7 +117,7 @@ def set_bake_quantities(scenario: Scenario, supply_ratio: float | None = None, n
 def apply_calibration(
     scenario: Scenario, wtp_level_scale: float, wtp_spread_scale: float, basket_scale: float = 1.0
 ) -> Scenario:
-    """Scale every type's wtp_multiplier, wtp_spread and basket_extra_mean by the given factors."""
+    """Scale every type's wtp_multiplier, wtp_spread (and wtp_spread_fraction if set) and basket_extra_mean."""
     scaled_types = [
         replace(
             customer_type,
@@ -117,6 +126,11 @@ def apply_calibration(
                 for product_id, multiplier in customer_type.wtp_multiplier.items()
             },
             wtp_spread=round(customer_type.wtp_spread * wtp_spread_scale, INPUT_DECIMALS),
+            wtp_spread_fraction=(
+                None
+                if customer_type.wtp_spread_fraction is None
+                else round(customer_type.wtp_spread_fraction * wtp_spread_scale, INPUT_DECIMALS)
+            ),
             basket_extra_mean=round(customer_type.basket_extra_mean * basket_scale, INPUT_DECIMALS),
         )
         for customer_type in scenario.customer_types
@@ -124,11 +138,13 @@ def apply_calibration(
     return replace(scenario, customer_types=scaled_types)
 
 
-def band_score(metric_values: dict[str, float], targets: dict[str, list[float]]) -> float:
-    """Squared distance outside each target band, measured in band widths (0 when every metric is in band)."""
+def band_score(
+    metric_values: dict[str, float], targets: dict[str, list[float]], tuned_metrics: list[str] | None = None
+) -> float:
+    """Squared distance outside each target band in band widths (0 when in band); only tuned_metrics count if given."""
     score = 0.0
     for metric, (low, high) in targets.items():
-        if metric not in metric_values:
+        if metric not in metric_values or (tuned_metrics is not None and metric not in tuned_metrics):
             continue
         value = metric_values[metric]
         distance_outside = max(low - value, 0.0, value - high)
@@ -142,13 +158,18 @@ def closeness_penalty(scales: tuple[float, ...]) -> float:
 
 
 def evaluate_candidate(
-    scenario: Scenario, wtp_level_scale: float, wtp_spread_scale: float, basket_scale: float, n_days: int
+    scenario: Scenario,
+    wtp_level_scale: float,
+    wtp_spread_scale: float,
+    basket_scale: float,
+    n_days: int,
+    elasticity_days: int = ELASTICITY_DAYS,
 ) -> tuple[Scenario, dict[str, float]]:
     """Apply one set of scales, re-derive bake quantities, simulate history, and compute metrics."""
     scaled = apply_calibration(scenario, wtp_level_scale, wtp_spread_scale, basket_scale)
     stocked = set_bake_quantities(scaled, n_days=n_days)
     history = simulate_history(stocked.with_overrides(n_history_days=n_days, n_test_days=0))
-    return stocked, compute_metrics(history, stocked)
+    return stocked, compute_metrics(history, stocked, elasticity_days=elasticity_days)
 
 
 def calibrate(
@@ -157,16 +178,23 @@ def calibrate(
     wtp_level_scales: tuple[float, ...] = DEFAULT_WTP_LEVEL_SCALES,
     wtp_spread_scales: tuple[float, ...] = DEFAULT_WTP_SPREAD_SCALES,
     basket_scales: tuple[float, ...] = DEFAULT_BASKET_SCALES,
+    tuned_metrics: list[str] | None = None,
+    elasticity_days: int = ELASTICITY_DAYS,
 ) -> tuple[Scenario, pd.DataFrame]:
-    """Fit type shares, then grid-search the scales against scenario.targets; returns (scenario, log)."""
+    """Fit type shares, then grid-search the scales against scenario.targets (only tuned_metrics if given)."""
+    unknown_metrics = set(tuned_metrics or []) - set(METRICS)
+    if unknown_metrics:
+        raise ValueError(f"Unknown tuned_metrics {sorted(unknown_metrics)}; choose from {METRICS}")
     shares_fitted = fit_type_shares(scenario)
     log_rows = []
     best_score, best_scenario = np.inf, shares_fitted
     for level_scale, spread_scale, basket_scale in itertools.product(
         wtp_level_scales, wtp_spread_scales, basket_scales
     ):
-        candidate, metric_values = evaluate_candidate(shares_fitted, level_scale, spread_scale, basket_scale, n_days)
-        score = band_score(metric_values, shares_fitted.targets) + closeness_penalty(
+        candidate, metric_values = evaluate_candidate(
+            shares_fitted, level_scale, spread_scale, basket_scale, n_days, elasticity_days
+        )
+        score = band_score(metric_values, shares_fitted.targets, tuned_metrics) + closeness_penalty(
             (level_scale, spread_scale, basket_scale)
         )
         log_rows.append(

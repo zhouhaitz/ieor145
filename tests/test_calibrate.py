@@ -10,6 +10,7 @@ from bakery_sim.calibrate import (
     apply_calibration,
     band_score,
     calibrate,
+    closeness_penalty,
     estimate_full_price_demand,
     fit_type_shares,
     normalized_type_shapes,
@@ -99,8 +100,6 @@ def test_band_score_is_zero_inside_band_and_grows_with_distance_outside():
 
 
 def test_closeness_penalty_prefers_scales_near_one():
-    from bakery_sim.calibrate import closeness_penalty
-
     assert closeness_penalty((1.0, 1.0, 1.0)) == 0.0
     assert 0.0 < closeness_penalty((1.1, 1.0, 1.0)) < closeness_penalty((1.6, 1.0, 1.0))
 
@@ -123,3 +122,53 @@ def test_calibrate_picks_lowest_score_on_a_small_grid(baseline_scenario):
     _, log = calibrate(baseline_scenario, **grid)
     assert len(log) == 8
     assert log.loc[log["chosen"], "score"].iloc[0] == log["score"].min()
+
+
+def test_set_bake_quantities_is_zero_on_days_a_product_is_off_the_menu(single_type_scenario):
+    weekday_only_product = single_type_scenario.products[0]
+    products = [
+        dataclasses.replace(product, available_days=["Mon", "Tue", "Wed", "Thu", "Fri"])
+        if product is weekday_only_product
+        else product
+        for product in single_type_scenario.products
+    ]
+    scenario = single_type_scenario.with_overrides(products=products)
+    stocked = set_bake_quantities(scenario, n_days=14)
+    validate_scenario(stocked)
+    for weekend_day in ("Sat", "Sun"):
+        assert stocked.bake_quantities[weekend_day][weekday_only_product.product_id] == 0
+        assert stocked.bake_quantities[weekend_day][scenario.products[1].product_id] > 0
+    assert stocked.bake_quantities["Mon"][weekday_only_product.product_id] > 0
+    assert estimate_full_price_demand(scenario, n_days=14).loc["Sat", weekday_only_product.product_id] == 0.0
+
+
+def test_apply_calibration_scales_wtp_spread_fraction_when_set(single_type_scenario):
+    scaled = apply_calibration(single_type_scenario, wtp_level_scale=1.0, wtp_spread_scale=1.2, basket_scale=1.0)
+    assert scaled.customer_types[0].wtp_spread_fraction == pytest.approx(0.25 * 1.2)
+    assert scaled.customer_types[0].wtp_spread == pytest.approx(single_type_scenario.customer_types[0].wtp_spread * 1.2)
+
+
+def test_band_score_counts_only_tuned_metrics():
+    targets = {"tuned": [0.0, 1.0], "ignored": [0.0, 1.0]}
+    values = {"tuned": 0.5, "ignored": 5.0}
+    assert band_score(values, targets) > 0.0
+    assert band_score(values, targets, tuned_metrics=["tuned"]) == 0.0
+    assert band_score(values, targets, tuned_metrics=["ignored"]) == band_score(values, targets)
+
+
+def test_calibrate_respects_tuned_metrics_on_a_single_type_scenario(single_type_scenario):
+    targets = {"purchase_rate": [0.0, 1.0], "customers_per_day": [1e6, 2e6]}  # second band is unreachable
+    scenario = single_type_scenario.with_overrides(targets=targets)
+    grid = {"wtp_level_scales": (0.8, 1.05), "wtp_spread_scales": (1.0,), "basket_scales": (1.0,)}
+    calibrated, tuned_log = calibrate(scenario, n_days=7, elasticity_days=7, tuned_metrics=["purchase_rate"], **grid)
+    assert calibrated.type_share["Mon"] == {"everyone": 1.0}
+    expected_scores = [closeness_penalty((level, 1.0, 1.0)) for level in grid["wtp_level_scales"]]
+    assert tuned_log["score"].tolist() == pytest.approx(expected_scores)
+    assert tuned_log.loc[tuned_log["chosen"], "wtp_level_scale"].iloc[0] == 1.05
+    _, untuned_log = calibrate(scenario, n_days=7, elasticity_days=7, **grid)
+    assert (untuned_log["score"] > tuned_log["score"]).all()
+
+
+def test_calibrate_rejects_unknown_tuned_metrics(single_type_scenario):
+    with pytest.raises(ValueError, match="Unknown tuned_metrics"):
+        calibrate(single_type_scenario, n_days=7, tuned_metrics=["not_a_metric"])

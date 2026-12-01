@@ -89,13 +89,26 @@ def test_report_card_pass_fail_and_missing_targets(tiny_dataset, baseline_scenar
     assert list(card.columns) == ["value", "low", "high", "passed"]
     assert card.loc["customers_per_day", "passed"]
     assert not card.loc["purchase_rate", "passed"]
-    assert np.isnan(card.loc["average_ticket", "low"]) and card.loc["average_ticket", "passed"]
+    assert np.isnan(card.loc["average_ticket", "low"]) and pd.isna(card.loc["average_ticket", "passed"])
 
 
 def test_format_report_card_has_one_line_per_metric(tiny_dataset, baseline_scenario):
     text = format_report_card(report_card(tiny_dataset, baseline_scenario))
     assert len(text.splitlines()) == len(METRICS)
-    assert "FAIL" in text and "PASS" in text
+    assert "FAIL" in text and "PASS" in text and "INFO" in text
+
+
+def test_metrics_without_targets_are_informational_and_never_fail(tiny_dataset, baseline_scenario):
+    card = report_card(tiny_dataset, baseline_scenario.with_overrides(targets={})).set_index("metric")
+    assert card["passed"].isna().all() and card["passed"].all()
+    assert {"items_per_purchase", "max_item_revenue_share"} <= set(card.index)
+
+
+def test_item_metrics_are_graded_when_their_targets_are_present(tiny_dataset, baseline_scenario):
+    targets = {"items_per_purchase": [1.0, 1.1], "max_item_revenue_share": [0.4, 0.6]}
+    card = report_card(tiny_dataset, baseline_scenario.with_overrides(targets=targets)).set_index("metric")
+    assert not card.loc["items_per_purchase", "passed"]  # 4/3 items per purchase is above the band
+    assert card.loc["max_item_revenue_share", "passed"]  # 10.0 / 20.5 is inside the band
 
 
 def test_expected_shape_of_calibrated_baseline_is_inside_the_band(baseline_scenario):
