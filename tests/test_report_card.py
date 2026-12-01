@@ -43,7 +43,9 @@ def tiny_dataset() -> Dataset:
         ),
         prices=pd.DataFrame(columns=TABLE_COLUMNS["prices"]),
         choices=pd.DataFrame(choice_rows, columns=TABLE_COLUMNS["choices"]),
-        inventory=pd.DataFrame([(0, "croissant", 0, 0, 100, 60, 0, 10, np.nan)], columns=TABLE_COLUMNS["inventory"]),
+        inventory=pd.DataFrame(
+            [(0, "croissant", 0, 0, 100, 60, 0, 10, np.nan, 0, 10)], columns=TABLE_COLUMNS["inventory"]
+        ),
     )
 
 

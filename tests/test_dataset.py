@@ -28,8 +28,8 @@ def tiny_dataset() -> Dataset:
     ]
     choices = pd.DataFrame(choice_rows, columns=TABLE_COLUMNS["choices"])
     inventory_rows = [
-        (0, "croissant", 0, 0, 10, 2, 0, 8, float("nan")),
-        (0, "bread", 1, 3, 0, 1, 0, 2, float("nan")),
+        (0, "croissant", 0, 0, 10, 2, 0, 8, float("nan"), 0, 8),
+        (0, "bread", 1, 3, 0, 1, 0, 2, float("nan"), 0, 2),
     ]
     inventory = pd.DataFrame(inventory_rows, columns=TABLE_COLUMNS["inventory"])
     return Dataset(scenario_id="tiny", days=days, prices=prices, choices=choices, inventory=inventory)

@@ -219,6 +219,8 @@ def simulate(
                     carried_units,
                     leftover_units - carried_units,
                     sellout_minutes.get(option, float("nan")),
+                    0,
+                    leftover_units - carried_units,
                 )
             )
 

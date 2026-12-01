@@ -4,7 +4,8 @@ Shared contracts between modules.
 - DayCustomers / Customer: everything random about a day's customers, drawn BEFORE any
   price is known (arrivals.py + choice.py produce it). Two pricing policies run on the
   same DayCustomers face identical people with identical tastes (common random numbers).
-- PricingContext / PricingPolicy: what a policy sees each hour and what it returns.
+- PricingContext / PricingPolicy: what a pricing policy sees each hour and what it returns.
+- ProductionContext / ProductionPolicy: what a production policy sees each morning and what it bakes.
 - TABLE_COLUMNS: exact column order of the four output tables.
 """
 
@@ -69,6 +70,24 @@ class PricingPolicy(Protocol):
     def prices(self, context: PricingContext) -> dict[OptionKey, PriceDecision]: ...
 
 
+@dataclass(frozen=True)
+class ProductionContext:
+    """What a production policy may observe each morning before baking."""
+
+    scenario: Scenario
+    day_index: int
+    day_of_week: str
+    available_product_ids: list[str]  # items on today's menu; anything else must bake 0
+
+
+class ProductionPolicy(Protocol):
+    """Decides how many units of each product to bake this morning (one bake at opening)."""
+
+    name: str
+
+    def bake_quantities(self, context: ProductionContext) -> dict[str, int]: ...
+
+
 TABLE_COLUMNS = {
     "days": ["day_index", "date", "day_of_week", "split", "demand_multiplier"],
     "prices": ["day_index", "hour", "product_id", "age", "price", "price_level", "price_reason"],
@@ -94,11 +113,14 @@ TABLE_COLUMNS = {
         "carried_over_units",
         "wasted_units",
         "sellout_minute",
+        "tgtg_units",
+        "donated_units",
     ],
 }
 
 # choices.options format: "croissant@0:5.00;sourdough@1:3.85" = every (product@age:price) on the
 # shelf at that pick. A walk-out/stop is chosen_product_id="none", chosen_age=-1, price_paid=0.0.
+# inventory.wasted_units = leftovers not carried over = tgtg_units (sold in TGTG bags) + donated_units.
 # inventory.sellout_minute is NaN if that (product, age) never ran out that day.
 OPTION_SEPARATOR = ";"
 NO_PURCHASE = "none"
