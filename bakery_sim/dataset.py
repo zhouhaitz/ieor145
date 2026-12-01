@@ -117,7 +117,7 @@ class Dataset:
         day_menu_value = tgtg_menu_value.groupby(summary["day_index"]).transform("sum")
         bags_by_day = summary["day_index"].map(self.days.set_index("day_index")["tgtg_bags"])
         share_of_day = (tgtg_menu_value / day_menu_value).fillna(0.0)
-        return bags_by_day * tgtg.bag_price * share_of_day
+        return bags_by_day * tgtg.net_bag_revenue * share_of_day
 
     def save(self, directory: str | Path) -> None:
         """Write days.csv, prices.csv, choices.csv, inventory.csv to `directory`."""

@@ -23,7 +23,8 @@ WALK_IN_WTP_SPREAD_FRACTION = 0.25  # starting guess, calibrated later
 BASKET_EXTRA_MEAN = 1.1  # planned items = 1 + Poisson(1.1), about 2.1 items per transaction
 ITEMS_PER_PURCHASE_BAND = [1.5, 2.6]  # real bakery log: about 2.1 on weekdays, 2.6 on Sundays
 PLAIN_CROISSANT_PRODUCT_ID = "croissant"
-TGTG_SETTINGS = {"bag_capacity": 8, "bag_retail_value": 18.0, "bag_price": 5.99}
+# Acme Berkeley TGTG listing: $18 of items for $5.99; TGTG keeps ~34% (about $1.70 of a $5 bag, NJ Legislature 2025)
+TGTG_SETTINGS = {"bag_capacity": 8, "bag_retail_value": 18.0, "bag_price": 5.99, "bag_fee_share": 0.34}
 SHAPE_DECIMALS = 10  # rounding keeps the built config identical across Python versions (float sum changed in 3.12)
 WEEKDAY_NAMES = DAYS_OF_WEEK[:5]
 WEEKEND_NAMES = DAYS_OF_WEEK[5:]

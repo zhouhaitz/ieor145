@@ -36,7 +36,7 @@ class MyProductionPolicy:
 - **Value and spread:** value = s x appeal x price (s = 0.6, appeal 1.0 for all items) with logistic noise of 20% of price.
 - **Menu:** 41 Acme items; the 3 challahs sell Friday to Sunday only. Nothing is sold day-old.
 - **Baking:** everything is baked at opening (7:00), for every policy including the historical one.
-- **Leftovers:** at close they fill Too Good To Go (TGTG) bags ($18 of items sold for $5.99, at most 8 a day); the rest is donated and earns nothing.
+- **Leftovers:** at close they fill Too Good To Go (TGTG) bags ($18 of items sold for $5.99, of which TGTG keeps about 34%, so Acme nets about $3.95 a bag; at most 8 a day); the rest is donated and earns nothing.
 - **History vs. test:** 60 history days under the historical pricing (menu price, 30% off the last hour, promos, random deals), then 30 test days where your policies decide. Profit = revenue + TGTG revenue - 30% unit cost of everything baked.
 
 ## Sourced vs. assumed
@@ -46,6 +46,7 @@ class MyProductionPolicy:
 | Hourly traffic shape | Sourced (Google Popular Times) |
 | Basket size 1 + Poisson(1.1) | Sourced (public bakery transaction log) |
 | TGTG bag value $18, price $5.99 | Sourced (Acme Berkeley listing) |
+| TGTG fee about 34% of the bag price | Sourced (NJ Legislature 2025: about $1.70 of a $5 bag) |
 | Value scale s, spread fraction | Calibrated to report-card bands |
 | Unit cost 30%, 300 customers/day, one customer type, equal appeal, 8 bags/day | Assumed |
 
@@ -86,7 +87,7 @@ Never edit simulator outputs; change inputs and rerun.
 - Basket size does not depend on price or time of day.
 - No within-day freshness: an item is as good at 4pm as at 7am.
 - All TGTG bags sell, with no cannibalization of full-price sales.
-- Unit cost of 30% is assumed. TGTG recovers about 33% of menu value, above unit cost, so filling bags looks profitable; this flatters over-baking.
+- Unit cost of 30% is assumed. After TGTG's fee a bagged item recovers about 22% of its menu value, below unit cost, so over-baking is never free. TGTG's $89 annual fee (about $0.24 a day) is ignored.
 - Prices are mostly Ferry Building online proxies, not Berkeley shelf prices.
 - 300 customers per day is assumed.
 - The basket-size source includes drinks.

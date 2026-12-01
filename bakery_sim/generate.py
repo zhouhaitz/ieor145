@@ -58,9 +58,7 @@ def generate_carryover_pair(
     return results
 
 
-def generate_datasets(
-    scenario: Scenario, output_directory: str | Path
-) -> dict[str, tuple[Dataset, pd.DataFrame]]:
+def generate_datasets(scenario: Scenario, output_directory: str | Path) -> dict[str, tuple[Dataset, pd.DataFrame]]:
     """Carryover pair if the scenario sells day-old items; otherwise one dataset under the key 'single'."""
     if scenario.carryover_enabled:
         return generate_carryover_pair(scenario, output_directory)
