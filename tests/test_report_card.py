@@ -38,7 +38,7 @@ def tiny_dataset() -> Dataset:
     return Dataset(
         scenario_id="tiny",
         days=pd.DataFrame(
-            [(0, "2026-09-07", "Mon", "history", 1.0), (1, "2026-09-08", "Tue", "history", 1.0)],
+            [(0, "2026-09-07", "Mon", "history", 1.0, 0), (1, "2026-09-08", "Tue", "history", 1.0, 0)],
             columns=TABLE_COLUMNS["days"],
         ),
         prices=pd.DataFrame(columns=TABLE_COLUMNS["prices"]),
