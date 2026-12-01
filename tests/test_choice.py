@@ -1,5 +1,7 @@
 """Tests for choice.py: MNL probabilities, substitution, logistic reduction, and noise-based choice."""
 
+import dataclasses
+
 import numpy as np
 import pytest
 
@@ -23,9 +25,7 @@ def base_prices(scenario: Scenario) -> dict[OptionKey, float]:
 def test_probabilities_sum_to_one(baseline_scenario: Scenario) -> None:
     options = baseline_scenario.option_keys()
     for customer_type in baseline_scenario.customer_types:
-        probabilities = choice_probabilities(
-            baseline_scenario, customer_type, options, base_prices(baseline_scenario)
-        )
+        probabilities = choice_probabilities(baseline_scenario, customer_type, options, base_prices(baseline_scenario))
         assert sum(probabilities.values()) == pytest.approx(1.0)
         assert set(probabilities) == {None, *options}
 
@@ -46,9 +46,7 @@ def test_day_old_is_less_likely_than_fresh_at_same_price(baseline_scenario: Scen
     customer_type = baseline_scenario.customer_type("regular")
     same_price = baseline_scenario.product("sourdough").base_price
     prices = {FRESH_SOURDOUGH: same_price, DAY_OLD_SOURDOUGH: same_price}
-    probabilities = choice_probabilities(
-        baseline_scenario, customer_type, [FRESH_SOURDOUGH, DAY_OLD_SOURDOUGH], prices
-    )
+    probabilities = choice_probabilities(baseline_scenario, customer_type, [FRESH_SOURDOUGH, DAY_OLD_SOURDOUGH], prices)
     assert probabilities[DAY_OLD_SOURDOUGH] < probabilities[FRESH_SOURDOUGH]
 
 
@@ -149,3 +147,32 @@ def test_day_old_item_keeps_a_share_of_its_value(baseline_scenario):
     )
     assert fresh_utility == pytest.approx((fresh_value - price) / regular.wtp_spread)
     assert day_old_utility == pytest.approx((regular.day_old_value_share * fresh_value - price) / regular.wtp_spread)
+
+
+def test_appeal_scales_value(baseline_scenario: Scenario) -> None:
+    customer_type = baseline_scenario.customer_type("regular")
+    prices = base_prices(baseline_scenario)
+    options = [FRESH_CROISSANT]
+    neutral_utility = mean_utilities(baseline_scenario, customer_type, options, prices)[0]
+    appealing_products = [
+        dataclasses.replace(product, appeal=1.5 if product.product_id == "croissant" else 1.0)
+        for product in baseline_scenario.products
+    ]
+    appealing = baseline_scenario.with_overrides(products=appealing_products)
+    appealing_utility = mean_utilities(appealing, customer_type, options, prices)[0]
+    value = customer_type.wtp_multiplier["croissant"] * baseline_scenario.product("croissant").base_price
+    assert appealing_utility - neutral_utility == pytest.approx(0.5 * value / customer_type.wtp_spread)
+
+
+def test_relative_spread_gives_equal_probability_at_equal_price_level(baseline_scenario: Scenario) -> None:
+    customer_type = dataclasses.replace(
+        baseline_scenario.customer_type("regular"),
+        wtp_multiplier={product.product_id: 1.1 for product in baseline_scenario.products},
+        wtp_spread_fraction=0.3,
+    )
+    fresh_options = [(product.product_id, 0) for product in baseline_scenario.products]
+    for level in (1.0, 0.7):
+        prices = {option: level * baseline_scenario.product(option[0]).base_price for option in fresh_options}
+        probabilities = choice_probabilities(baseline_scenario, customer_type, fresh_options, prices)
+        fresh_probabilities = [probabilities[option] for option in fresh_options]
+        assert fresh_probabilities == pytest.approx([fresh_probabilities[0]] * len(fresh_options))
