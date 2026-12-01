@@ -1,7 +1,8 @@
 """
 Command line: `python -m bakery_sim generate` and `python -m bakery_sim calibrate`.
 
-generate writes the with/without-carryover dataset pair and prints each report card;
+generate writes the with/without-carryover dataset pair (one dataset if the config has carryover off)
+and prints each report card;
 calibrate fits the unobservable inputs, optionally writes them back to a config file, and
 saves the full candidate log.
 """
@@ -16,7 +17,7 @@ from pathlib import Path
 from bakery_sim.acme import build_acme_inputs
 from bakery_sim.calibrate import calibrate
 from bakery_sim.config import Scenario, load_scenario
-from bakery_sim.generate import generate_carryover_pair
+from bakery_sim.generate import generate_datasets
 from bakery_sim.report_card import format_report_card, report_card
 from bakery_sim.simulator import simulate_history
 
@@ -30,8 +31,9 @@ def write_config(scenario: Scenario, path: Path) -> None:
 
 def run_generate(config_path: Path, output_directory: Path) -> None:
     scenario = load_scenario(config_path)
-    for suffix, (_, card) in generate_carryover_pair(scenario, output_directory).items():
-        print(f"\n{scenario.scenario_id}_{suffix} -> {output_directory / (scenario.scenario_id + '_' + suffix)}.zip")
+    for suffix, (_, card) in generate_datasets(scenario, output_directory).items():
+        dataset_name = scenario.scenario_id if suffix == "single" else f"{scenario.scenario_id}_{suffix}"
+        print(f"\n{dataset_name} -> {output_directory / dataset_name}.zip")
         print(format_report_card(card))
 
 
@@ -76,7 +78,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(prog="python -m bakery_sim", description="Synthetic bakery data generator")
     subcommands = parser.add_subparsers(dest="command", required=True)
 
-    generate_parser = subcommands.add_parser("generate", help="write the carryover on/off dataset pair")
+    generate_parser = subcommands.add_parser(
+        "generate", help="write the dataset (a carryover on/off pair if the config has carryover enabled)"
+    )
     generate_parser.add_argument("--config", type=Path, required=True, help="scenario JSON")
     generate_parser.add_argument("--out", type=Path, required=True, help="output directory")
 
