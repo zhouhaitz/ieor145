@@ -215,3 +215,18 @@ def test_malformed_prices_name_the_fix(small_scenario, policy, message):
 def test_bake_quantities_must_be_a_dict(small_scenario):
     with pytest.raises(ValueError, match="must return a dict"):
         simulate_test(small_scenario, FixedPricePolicy(), ListProduction())
+
+
+def test_tgtg_fee_reduces_bakery_revenue_per_bag(tgtg_scenario):
+    with_fee = tgtg_scenario.with_overrides(tgtg=replace(BAG_SETTINGS, bag_fee_share=0.25))
+    run = simulate_test(with_fee, FixedPricePolicy(), overbake(with_fee))
+    summary = run.daily_summary(
+        unit_costs(with_fee), salvage_values(with_fee), tgtg=with_fee.tgtg, menu_prices=menu_prices(with_fee)
+    )
+    expected = run.days.set_index("day_index")["tgtg_bags"] * BAG_SETTINGS.bag_price * 0.75
+    assert summary.groupby("day_index")["salvage_revenue"].sum().round(6).equals(expected.round(6))
+
+
+def test_tgtg_fee_share_must_be_below_one(tgtg_scenario):
+    with pytest.raises(ValueError, match="bag_fee_share"):
+        validate_scenario(tgtg_scenario.with_overrides(tgtg=replace(BAG_SETTINGS, bag_fee_share=1.0)))

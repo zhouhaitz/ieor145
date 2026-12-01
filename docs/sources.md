@@ -62,6 +62,7 @@ Built from `docs/data/acme_products_enriched.csv` (101 rows; 41 used) and `confi
 | Bake quantities | 20 per available item, 0 otherwise | CALIBRATED | Placeholder; calibration replaces it |
 | Carryover | Off | ASSUMPTION | Consistent with one-day shelf life |
 | Too Good To Go | Bag retail value $18.00, bag price $5.99 | SOURCED | Acme Berkeley's listing ([TGTG](https://www.toogoodtogo.com/en-us/find/berkeley/acmebread-berkeley/bakedgoods/1489908)) |
+| Too Good To Go | Fee 34% of bag price (Acme nets about $3.95 of $5.99) | SOURCED | About $1.70 reservation fee on a $5 bag, net about $3.30 to the merchant (NJ Legislature, 2025, p. 20, as cited in the team project doc); $89 annual fee ignored (about $0.24 a day) |
 | Too Good To Go | Capacity 8 bags per day | ASSUMPTION | Not published; varied |
 | Past pricing practice | Copied from baseline; promo item is the plain croissant | ASSUMPTION | Same practices as baseline |
 | Seed, dates, hours, daily customers, day-to-day variability, price ladder, salvage fraction, supply ratio | Copied from baseline | see baseline rows | Unchanged |
