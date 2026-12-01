@@ -13,6 +13,7 @@ import json
 from dataclasses import asdict
 from pathlib import Path
 
+from bakery_sim.acme import build_acme_inputs
 from bakery_sim.calibrate import calibrate
 from bakery_sim.config import Scenario, load_scenario
 from bakery_sim.generate import generate_carryover_pair
@@ -50,6 +51,12 @@ def run_calibrate(config_path: Path, write_path: Path | None, log_path: Path | N
         write_config(calibrated, write_path)
 
 
+def run_build_acme(csv_path: Path, baseline_inputs_path: Path, output_path: Path) -> None:
+    acme_inputs = build_acme_inputs(csv_path=csv_path, baseline_inputs_path=baseline_inputs_path)
+    output_path.write_text(json.dumps(acme_inputs, indent=2) + "\n")
+    print(f"Wrote {len(acme_inputs['products'])} products to {output_path}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="python -m bakery_sim", description="Synthetic bakery data generator")
     subcommands = parser.add_subparsers(dest="command", required=True)
@@ -63,9 +70,16 @@ def main() -> None:
     calibrate_parser.add_argument("--write", type=Path, default=None, help="write calibrated scenario JSON here")
     calibrate_parser.add_argument("--log", type=Path, default=None, help="write the candidate log CSV here")
 
+    build_acme_parser = subcommands.add_parser("build-acme", help="build Acme scenario inputs from the product CSV")
+    build_acme_parser.add_argument("--csv", type=Path, required=True, help="enriched Acme products CSV")
+    build_acme_parser.add_argument("--base", type=Path, required=True, help="baseline inputs JSON to copy from")
+    build_acme_parser.add_argument("--out", type=Path, required=True, help="where to write the Acme inputs JSON")
+
     arguments = parser.parse_args()
     if arguments.command == "generate":
         run_generate(arguments.config, arguments.out)
+    elif arguments.command == "build-acme":
+        run_build_acme(arguments.csv, arguments.base, arguments.out)
     else:
         run_calibrate(arguments.config, arguments.write, arguments.log)
 
