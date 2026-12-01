@@ -5,8 +5,12 @@ import pytest
 from scipy.optimize import check_grad
 
 from bakery_sim.estimate import (
+    build_level_observations,
     build_pick_observations,
+    fit_level_mnl,
     fit_mnl,
+    level_negative_log_likelihood,
+    level_recovery_table,
     negative_log_likelihood,
     parse_options,
     recovery_table,
@@ -90,3 +94,52 @@ def test_register_data_overstates_willingness_to_pay(baseline_history):
     assert list(table.columns) == ["parameter", "product_id", "door_counter_estimate", "register_estimate"]
     wtp_rows = table[table["parameter"] == "w"]
     assert (wtp_rows["register_estimate"] > wtp_rows["door_counter_estimate"]).all()
+
+
+MAX_LEVEL_RELATIVE_ERROR = 0.05
+
+
+def simulate_single_type_choices(single_type_scenario, n_days):
+    scenario = single_type_scenario.with_overrides(n_history_days=n_days)
+    return scenario, simulate_history(scenario).view("door_counter").choices
+
+
+def test_level_gradient_matches_finite_differences(single_type_scenario):
+    scenario, choices = simulate_single_type_choices(single_type_scenario, n_days=7)
+    observations = build_level_observations(choices, scenario)
+    parameters = np.array([4.0, 3.5])
+
+    def value(point):
+        return level_negative_log_likelihood(point, observations)[0]
+
+    def gradient(point):
+        return level_negative_log_likelihood(point, observations)[1]
+
+    assert check_grad(value, gradient, parameters) < 1e-6
+
+
+def test_fit_level_mnl_smoke_returns_positive_estimates_close_to_truth(single_type_scenario):
+    scenario, choices = simulate_single_type_choices(single_type_scenario, n_days=14)
+    estimates = fit_level_mnl(choices, scenario)
+    assert set(estimates) == {"value_scale", "spread_fraction"}
+    assert estimates["value_scale"] == pytest.approx(1.1, rel=0.15)
+    assert estimates["spread_fraction"] == pytest.approx(0.25, rel=0.15)
+
+
+def test_fit_level_mnl_rejects_day_old_options(single_type_scenario):
+    scenario, choices = simulate_single_type_choices(single_type_scenario, n_days=2)
+    day_old_choices = choices.assign(options=choices["options"].str.replace("@0:", "@1:", n=1, regex=False))
+    with pytest.raises(ValueError, match="age > 0"):
+        fit_level_mnl(day_old_choices, scenario)
+
+
+def test_level_recovery_table_needs_a_single_customer_type(baseline_scenario):
+    with pytest.raises(ValueError, match="exactly one customer type"):
+        level_recovery_table(None, baseline_scenario)
+
+
+def test_fit_level_mnl_recovers_value_scale_and_spread_fraction(single_type_scenario):
+    scenario, choices = simulate_single_type_choices(single_type_scenario, n_days=60)
+    table = level_recovery_table(choices, scenario)
+    assert list(table["parameter"]) == ["value_scale", "spread_fraction"]
+    assert (table["relative_error"].abs() < MAX_LEVEL_RELATIVE_ERROR).all(), table

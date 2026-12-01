@@ -11,7 +11,7 @@ from bakery_sim.interfaces import TABLE_COLUMNS, TRUTH_ONLY_COLUMNS
 
 @pytest.fixture
 def tiny_dataset() -> Dataset:
-    days = pd.DataFrame([(0, "2026-09-07", "Mon", "history", 1.1)], columns=TABLE_COLUMNS["days"])
+    days = pd.DataFrame([(0, "2026-09-07", "Mon", "history", 1.1, 0)], columns=TABLE_COLUMNS["days"])
     prices = pd.DataFrame(
         [(0, 7, "croissant", 0, 5.0, 1.0, "base"), (0, 7, "bread", 1, 2.2, 0.55, "day_old")],
         columns=TABLE_COLUMNS["prices"],
@@ -28,8 +28,8 @@ def tiny_dataset() -> Dataset:
     ]
     choices = pd.DataFrame(choice_rows, columns=TABLE_COLUMNS["choices"])
     inventory_rows = [
-        (0, "croissant", 0, 0, 10, 2, 0, 8, float("nan")),
-        (0, "bread", 1, 3, 0, 1, 0, 2, float("nan")),
+        (0, "croissant", 0, 0, 10, 2, 0, 8, float("nan"), 0, 8),
+        (0, "bread", 1, 3, 0, 1, 0, 2, float("nan"), 0, 2),
     ]
     inventory = pd.DataFrame(inventory_rows, columns=TABLE_COLUMNS["inventory"])
     return Dataset(scenario_id="tiny", days=days, prices=prices, choices=choices, inventory=inventory)

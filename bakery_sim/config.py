@@ -26,6 +26,8 @@ class Product:
     base_price: float  # menu price in dollars
     unit_cost: float  # cost to bake one unit, dollars
     shelf_life_days: int  # 1 = same day only, 2 = can be sold day-old
+    appeal: float = 1.0  # item popularity multiplier (1.0 = neutral): value = wtp_multiplier * appeal * price
+    available_days: list[str] = field(default_factory=lambda: list(DAYS_OF_WEEK))  # weekdays on the menu
 
 
 @dataclass(frozen=True)
@@ -40,6 +42,7 @@ class CustomerType:
     basket_extra_mean: float  # m_k; planned basket size N = 1 + Poisson(m_k)
     hourly_shape: list[float]  # relative arrival intensity per open hour (normalized in arrivals.py)
     weekend_hourly_shape: list[float]  # same for Sat/Sun
+    wtp_spread_fraction: float | None = None  # if set, sigma = fraction * base_price per item (wtp_spread is ignored)
 
 
 @dataclass(frozen=True)
@@ -49,6 +52,15 @@ class BakeBatch:
     product_id: str
     hour: int
     share: float
+
+
+@dataclass(frozen=True)
+class TgtgSettings:
+    """Too Good To Go: at close, leftovers fill bags of about `bag_retail_value` dollars sold at `bag_price`."""
+
+    bag_capacity: int  # bags sold per day at most (all of them sell)
+    bag_retail_value: float  # menu value of the items in one bag, dollars
+    bag_price: float  # what the bakery receives per bag, dollars
 
 
 @dataclass(frozen=True)
@@ -94,6 +106,7 @@ class Scenario:
     carryover_enabled: bool  # sell leftover multi-day items as day-old tomorrow
     historical_pricing: HistoricalPricing
     targets: dict[str, list[float]] = field(default_factory=dict)  # report-card metric -> [low, high]
+    tgtg: TgtgSettings | None = None  # None = leftovers use salvage_fraction instead of TGTG bags
 
     @property
     def open_hours(self) -> list[int]:
@@ -138,6 +151,8 @@ def validate_scenario(scenario: Scenario) -> None:
             problems.append(f"{customer_type.type_id}: wtp_multiplier must cover exactly {sorted(product_ids)}")
         if customer_type.wtp_spread <= 0:
             problems.append(f"{customer_type.type_id}: wtp_spread must be positive")
+        if customer_type.wtp_spread_fraction is not None and customer_type.wtp_spread_fraction <= 0:
+            problems.append(f"{customer_type.type_id}: wtp_spread_fraction must be positive")
         if not 0 < customer_type.day_old_value_share <= 1:
             problems.append(f"{customer_type.type_id}: day_old_value_share must be in (0, 1]")
     for day_of_week in DAYS_OF_WEEK:
@@ -148,6 +163,20 @@ def validate_scenario(scenario: Scenario) -> None:
             problems.append(f"observed_hourly_shape[{day_of_week}] needs {n_hours} entries")
         if set(scenario.bake_quantities.get(day_of_week, {})) != product_ids:
             problems.append(f"bake_quantities[{day_of_week}] must cover every product")
+    for product in scenario.products:
+        if product.appeal <= 0:
+            problems.append(f"{product.product_id}: appeal must be positive")
+        if not product.available_days or not set(product.available_days) <= set(DAYS_OF_WEEK):
+            problems.append(f"{product.product_id}: available_days must be a non-empty subset of {DAYS_OF_WEEK}")
+        for day_of_week in DAYS_OF_WEEK:
+            if day_of_week not in product.available_days and scenario.bake_quantities.get(day_of_week, {}).get(
+                product.product_id, 0
+            ):
+                problems.append(f"bake_quantities[{day_of_week}][{product.product_id}] must be 0 (not on the menu)")
+    if scenario.tgtg is not None and (
+        scenario.tgtg.bag_capacity < 0 or scenario.tgtg.bag_retail_value <= 0 or scenario.tgtg.bag_price < 0
+    ):
+        problems.append("tgtg: bag_capacity >= 0, bag_retail_value > 0 and bag_price >= 0 required")
     for product_id in product_ids:
         shares = [batch.share for batch in scenario.bake_schedule if batch.product_id == product_id]
         if abs(sum(shares) - 1) > 1e-6:
@@ -170,6 +199,8 @@ def scenario_from_dict(raw: dict) -> Scenario:
     raw["customer_types"] = [CustomerType(**customer_type) for customer_type in raw["customer_types"]]
     raw["bake_schedule"] = [BakeBatch(**batch) for batch in raw["bake_schedule"]]
     raw["historical_pricing"] = HistoricalPricing(**raw["historical_pricing"])
+    if raw.get("tgtg") is not None:
+        raw["tgtg"] = TgtgSettings(**raw["tgtg"])
     raw.pop("_comment", None)
     return Scenario(**raw)
 

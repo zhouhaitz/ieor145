@@ -3,7 +3,8 @@ Plausibility report card.
 
 Computes the outputs a real bakery would recognize (traffic, purchase rate, basket size,
 ticket, leftovers, busiest hour, item mix, hourly traffic shape, price elasticity) and checks
-each against the sourced band in scenario.targets. Run after every generation; a failing row
+each against the sourced band in scenario.targets. A metric with no band is informational
+(shown as INFO, passed is <NA>, never counted as failing). Run after every generation; a failing row
 means the inputs (not the outputs) need revisiting.
 
 hourly_shape_error is the model's EXPECTED traffic shape vs. Popular Times (noise-free, the fit
@@ -107,7 +108,7 @@ def price_elasticity(scenario: Scenario, n_days: int = ELASTICITY_DAYS) -> float
     return float(abs(quantity_change / price_change))
 
 
-def compute_metrics(dataset: Dataset, scenario: Scenario) -> dict[str, float]:
+def compute_metrics(dataset: Dataset, scenario: Scenario, elasticity_days: int = ELASTICITY_DAYS) -> dict[str, float]:
     """Value of every metric in METRICS for this dataset."""
     visits = dataset.visits()
     bought = visits[visits["items_bought"] > 0]
@@ -124,27 +125,27 @@ def compute_metrics(dataset: Dataset, scenario: Scenario) -> dict[str, float]:
         "max_item_revenue_share": float(revenue_by_product.max() / revenue_by_product.sum()),
         "hourly_shape_error": expected_hourly_shape_error(scenario),
         "realized_hourly_shape_error": _hourly_shape_error(visits, dataset.days, scenario),
-        "price_elasticity": price_elasticity(scenario),
+        "price_elasticity": price_elasticity(scenario, n_days=elasticity_days),
     }
 
 
 def report_card(dataset: Dataset, scenario: Scenario) -> pd.DataFrame:
-    """Columns: metric, value, low, high, passed (metrics without a target have NaN bounds and pass)."""
+    """Columns: metric, value, low, high, passed; a metric without a target band has NaN bounds and passed=NaN."""
     metric_values = compute_metrics(dataset, scenario)
     rows = []
     for metric, value in metric_values.items():
         low, high = scenario.targets.get(metric, [np.nan, np.nan])
-        rows.append({"metric": metric, "value": value, "low": low, "high": high, "passed": low <= value <= high})
+        passed = bool(low <= value <= high) if metric in scenario.targets else pd.NA
+        rows.append({"metric": metric, "value": value, "low": low, "high": high, "passed": passed})
     card = pd.DataFrame(rows, columns=["metric", "value", "low", "high", "passed"])
-    card["passed"] = card["passed"] | card["low"].isna()
-    return card
+    return card.astype({"passed": "boolean"})  # <NA> = informational, skipped by .all()
 
 
 def format_report_card(card: pd.DataFrame) -> str:
     """The report card as a printable table, one row per metric."""
     lines = []
     for row in card.itertuples():
-        status = "PASS" if row.passed else "FAIL"
+        status = "INFO" if pd.isna(row.passed) else "PASS" if row.passed else "FAIL"
         band = "no target" if np.isnan(row.low) else f"[{row.low:g}, {row.high:g}]"
         lines.append(f"{status}  {row.metric:<26}{row.value:>10.3f}  {band}")
     return "\n".join(lines)

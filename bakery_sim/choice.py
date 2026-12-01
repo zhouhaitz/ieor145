@@ -5,11 +5,13 @@ A type-k customer's utility for option j = (product, age) at price p is
 
     U_kj = (w_kj * r_k ** age - p) / sigma_k + epsilon_kj,   U_k0 = epsilon_k0 (leave)
 
-with w_kj = wtp_multiplier[k][product] * base_price, r_k = day_old_value_share (a day-old item keeps
-that share of its value, for any product sold day-old), and epsilon i.i.d. standard Gumbel,
+with w_kj = wtp_multiplier[k][product] * appeal[product] * base_price, r_k = day_old_value_share (a
+day-old item keeps that share of its value, for any product sold day-old), and epsilon i.i.d. standard Gumbel,
 which gives MNL choice probabilities (Lecture 15). With one item on offer this reduces to
 1 - F(p) with a logistic F (Lecture 16). The Gumbel noise is pre-drawn per customer and
 pick (Customer.pick_noise), so a choice is the argmax over options currently on the shelf.
+The spread sigma_k is wtp_spread dollars, or, when wtp_spread_fraction is set, that fraction of
+each item's base price (so equal price LEVELS give equal probabilities when appeal is equal).
 """
 
 from __future__ import annotations
@@ -26,13 +28,18 @@ def mean_utilities(
     options: list[OptionKey],
     prices: dict[OptionKey, float],
 ) -> np.ndarray:
-    """Deterministic utility (w * r**age - p) / sigma for each option, in the order given."""
+    """Deterministic utility (w * appeal * r**age - p) / sigma for each option, in the order given."""
     utilities = []
     for option in options:
         product_id, age = option
-        willingness_to_pay = customer_type.wtp_multiplier[product_id] * scenario.product(product_id).base_price
+        product = scenario.product(product_id)
+        willingness_to_pay = customer_type.wtp_multiplier[product_id] * product.appeal * product.base_price
         net_value = willingness_to_pay * customer_type.day_old_value_share**age - prices[option]
-        utilities.append(net_value / customer_type.wtp_spread)
+        if customer_type.wtp_spread_fraction is None:
+            spread = customer_type.wtp_spread
+        else:
+            spread = customer_type.wtp_spread_fraction * product.base_price
+        utilities.append(net_value / spread)
     return np.array(utilities, dtype=float)
 
 

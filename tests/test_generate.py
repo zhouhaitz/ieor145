@@ -7,7 +7,7 @@ import pandas as pd
 
 from bakery_sim.__main__ import write_config
 from bakery_sim.config import load_scenario
-from bakery_sim.generate import VIEW_NAMES, generate, generate_carryover_pair
+from bakery_sim.generate import VIEW_NAMES, generate, generate_carryover_pair, generate_datasets
 
 TABLE_FILES = ["days.csv", "prices.csv", "choices.csv", "inventory.csv"]
 
@@ -62,3 +62,16 @@ def test_write_config_keeps_the_comment_and_round_trips(baseline_scenario, tmp_p
     write_config(baseline_scenario, path)
     assert json.loads(path.read_text())["_comment"] == "keep me"
     assert load_scenario(path) == baseline_scenario
+
+
+def test_generate_datasets_writes_one_dataset_when_carryover_is_off(small_scenario, tmp_path):
+    no_carryover_scenario = small_scenario.with_overrides(carryover_enabled=False)
+    results = generate_datasets(no_carryover_scenario, tmp_path)
+    assert list(results) == ["single"]
+    assert (tmp_path / f"{small_scenario.scenario_id}.zip").exists()
+    assert not (tmp_path / f"{small_scenario.scenario_id}_carryover_on").exists()
+
+
+def test_generate_datasets_writes_the_pair_when_carryover_is_on(small_scenario, tmp_path):
+    results = generate_datasets(small_scenario.with_overrides(carryover_enabled=True), tmp_path)
+    assert set(results) == {"carryover_on", "carryover_off"}

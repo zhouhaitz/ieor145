@@ -4,7 +4,8 @@ Write one synthetic dataset to disk.
 generate() simulates the history log and writes, per scenario, the three views (truth,
 door_counter, register) as four CSVs each, the scenario inputs (params.json), the expected
 arrivals table, and the report card, then zips the whole folder. generate_carryover_pair()
-does this twice, with and without carryover of leftovers, on the same seed.
+does this twice, with and without carryover of leftovers, on the same seed. generate_datasets()
+picks between them: a scenario with carryover disabled (like Acme) gets a single dataset.
 """
 
 from __future__ import annotations
@@ -55,3 +56,12 @@ def generate_carryover_pair(
         )
         results[suffix] = generate(variant, output_directory)
     return results
+
+
+def generate_datasets(
+    scenario: Scenario, output_directory: str | Path
+) -> dict[str, tuple[Dataset, pd.DataFrame]]:
+    """Carryover pair if the scenario sells day-old items; otherwise one dataset under the key 'single'."""
+    if scenario.carryover_enabled:
+        return generate_carryover_pair(scenario, output_directory)
+    return {"single": generate(scenario, output_directory)}

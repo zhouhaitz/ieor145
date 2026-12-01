@@ -5,7 +5,10 @@ Utility (w_j * r**age - p)/sigma = beta_j * r**age - alpha * p with beta_j = w_j
 and r = share of value a day-old item keeps. The log-likelihood is concave in (beta, alpha) for fixed r;
 all three are fitted jointly with an analytic gradient. Fitted values are mapped back to dollars
 (w, sigma) and r to compare with the scenario's true inputs (the recovery check).
-Each row of choices.csv is one pick: the options on the shelf (with prices) and what was
+fit_level_mnl is the Acme variant: one customer type, fresh items only, utility
+(s * appeal_j * b_j - p) / (f * b_j) = c * appeal_j - d * (p / b_j) with c = s / f and d = 1 / f, so the
+log-likelihood is concave in (c, d); picks are parsed with a vectorized, deduplicated parser to handle
+hundreds of thousands of picks. Each row of choices.csv is one pick: the options on the shelf (with prices) and what was
 chosen, where leaving has utility zero. A tiny ridge on beta keeps estimates finite when
 the data contain no walk-outs (register view), which is exactly the case that misleads.
 """
@@ -182,3 +185,120 @@ def register_bias_table(dataset: Dataset, scenario: Scenario) -> pd.DataFrame:
     table = door_counter_fit.rename(columns={"estimate": "door_counter_estimate"})
     table["register_estimate"] = register_fit["estimate"].to_numpy()
     return table
+
+
+LEVEL_PARAMETERS = ["value_scale", "spread_fraction"]
+OPTION_PRICE_SEPARATOR = ":"
+OPTION_AGE_SEPARATOR = "@"
+
+
+@dataclass(frozen=True)
+class LevelObservations:
+    """Picks flattened for fit_level_mnl: per option entry its appeal and price level (price / base price)."""
+
+    appeal: np.ndarray  # per option entry
+    price_level: np.ndarray  # per option entry: price / product base price
+    row_of_option: np.ndarray  # per option entry: which pick it belongs to
+    row_starts: np.ndarray  # per pick: index of its first option entry
+    chosen_entry: np.ndarray  # per pick: option entry that was chosen, -1 if the customer left
+
+    @property
+    def pick_count(self) -> int:
+        return len(self.row_starts)
+
+
+def build_level_observations(choices: pd.DataFrame, scenario: Scenario) -> LevelObservations:
+    """Parse every pick with something on the shelf; raises ValueError if any option is day-old."""
+    picks = choices[choices["options"].fillna("") != ""]
+    option_counts = picks["options"].str.count(OPTION_SEPARATOR).to_numpy() + 1
+    option_texts = OPTION_SEPARATOR.join(picks["options"]).split(OPTION_SEPARATOR)
+    text_codes, unique_texts = pd.factorize(pd.Series(option_texts))  # few distinct (product, age, price) texts
+    parsed_ids, parsed_ages, parsed_prices = [], [], []
+    for text in unique_texts:
+        product_and_age, price_text = text.split(OPTION_PRICE_SEPARATOR)
+        product_id, age_text = product_and_age.split(OPTION_AGE_SEPARATOR)
+        parsed_ids.append(product_id)
+        parsed_ages.append(int(age_text))
+        parsed_prices.append(float(price_text))
+    if any(age > 0 for age in parsed_ages):
+        raise ValueError("fit_level_mnl handles fresh items only, but the choices contain options with age > 0")
+
+    product_positions = {product.product_id: position for position, product in enumerate(scenario.products)}
+    unique_product_positions = np.array([product_positions[product_id] for product_id in parsed_ids])
+    base_prices = np.array([product.base_price for product in scenario.products])
+    appeals = np.array([product.appeal for product in scenario.products])
+    entry_product_position = unique_product_positions[text_codes]
+    entry_price = np.array(parsed_prices)[text_codes]
+
+    row_of_option = np.repeat(np.arange(len(picks)), option_counts)
+    row_starts = np.concatenate([[0], np.cumsum(option_counts)[:-1]])
+    chosen_position = picks["chosen_product_id"].map(product_positions).fillna(-1).to_numpy(dtype=int)
+    is_chosen_entry = entry_product_position == chosen_position[row_of_option]
+    chosen_entry = np.full(len(picks), -1)
+    chosen_entry[row_of_option[is_chosen_entry]] = np.flatnonzero(is_chosen_entry)
+    return LevelObservations(
+        appeal=appeals[entry_product_position],
+        price_level=entry_price / base_prices[entry_product_position],
+        row_of_option=row_of_option,
+        row_starts=row_starts,
+        chosen_entry=chosen_entry,
+    )
+
+
+def level_negative_log_likelihood(parameters: np.ndarray, observations: LevelObservations) -> tuple[float, np.ndarray]:
+    """Average negative log-likelihood per pick and its gradient; parameters = [c, d] with u = c*appeal - d*level."""
+    value_coefficient, level_coefficient = parameters
+    utility = value_coefficient * observations.appeal - level_coefficient * observations.price_level
+    row_maximum = np.maximum(np.maximum.reduceat(utility, observations.row_starts), 0.0)  # 0.0 = leaving
+    shifted_exponentials = np.exp(utility - row_maximum[observations.row_of_option])
+    denominator = np.exp(-row_maximum) + np.bincount(
+        observations.row_of_option, weights=shifted_exponentials, minlength=observations.pick_count
+    )
+    probability = shifted_exponentials / denominator[observations.row_of_option]
+    chosen = observations.chosen_entry[observations.chosen_entry >= 0]
+    log_likelihood = utility[chosen].sum() - (row_maximum + np.log(denominator)).sum()
+    value_gradient = probability @ observations.appeal - observations.appeal[chosen].sum()
+    level_gradient = observations.price_level[chosen].sum() - probability @ observations.price_level
+    gradient = np.array([value_gradient, level_gradient])
+    return -log_likelihood / observations.pick_count, gradient / observations.pick_count
+
+
+def fit_level_mnl(choices: pd.DataFrame, scenario: Scenario) -> dict[str, float]:
+    """Fit {"value_scale": s, "spread_fraction": f} for one customer type buying fresh items (leave = utility 0)."""
+    observations = build_level_observations(choices, scenario)
+    result = minimize(
+        level_negative_log_likelihood,
+        np.array([1.0, 1.0]),
+        args=(observations,),
+        jac=True,
+        method="L-BFGS-B",
+        bounds=[(None, None), (MIN_PRICE_COEFFICIENT, None)],
+        options={"maxiter": MAX_ITERATIONS, "gtol": GRADIENT_TOLERANCE, "ftol": 1e-14},
+    )
+    value_coefficient, level_coefficient = result.x
+    return {
+        "value_scale": float(value_coefficient / level_coefficient),
+        "spread_fraction": float(1.0 / level_coefficient),
+    }
+
+
+def level_recovery_table(choices: pd.DataFrame, scenario: Scenario) -> pd.DataFrame:
+    """True vs. estimated value_scale and spread_fraction (columns: parameter, true, estimate, relative_error)."""
+    if len(scenario.customer_types) != 1:
+        raise ValueError("level_recovery_table needs a scenario with exactly one customer type")
+    customer_type = scenario.customer_types[0]
+    multipliers = set(customer_type.wtp_multiplier.values())
+    if len(multipliers) != 1 or customer_type.wtp_spread_fraction is None:
+        raise ValueError("level_recovery_table needs one wtp_multiplier for all products and a wtp_spread_fraction")
+    true_values = {"value_scale": multipliers.pop(), "spread_fraction": customer_type.wtp_spread_fraction}
+    estimates = fit_level_mnl(choices, scenario)
+    rows = [
+        {
+            "parameter": parameter,
+            "true": true_values[parameter],
+            "estimate": estimates[parameter],
+            "relative_error": (estimates[parameter] - true_values[parameter]) / true_values[parameter],
+        }
+        for parameter in LEVEL_PARAMETERS
+    ]
+    return pd.DataFrame(rows, columns=["parameter", "true", "estimate", "relative_error"])
