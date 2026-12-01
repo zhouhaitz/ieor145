@@ -63,3 +63,13 @@ def test_myopic_policy_skips_sold_out_items(baseline_scenario):
 @pytest.mark.slow
 def test_myopic_policy_runs_on_full_test_days(baseline_scenario):
     assert evaluate_policy(baseline_scenario, MyopicMnlPolicy())["profit"] > 0
+
+
+def test_paired_gain_vs_baseline_is_zero_for_identical_policies(small_scenario):
+    from bakery_sim.evaluate import compare_policies
+    from bakery_sim.pricing import FixedPricePolicy
+
+    entries = {"first": (FixedPricePolicy(), None), "copy": (FixedPricePolicy(), None)}
+    summary = compare_policies(small_scenario, entries, seeds=[1, 2], baseline="first")
+    assert summary["profit_gain_vs_baseline_mean"].abs().max() == 0
+    assert summary["profit_gain_vs_baseline_std"].abs().max() == 0

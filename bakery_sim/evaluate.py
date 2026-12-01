@@ -81,8 +81,11 @@ def compare_policies(
     entries: dict[str, tuple[PricingPolicy, ProductionPolicy | None]],
     seeds: list[int] | None = None,
     return_per_seed: bool = False,
+    baseline: str | None = None,
 ) -> pd.DataFrame | tuple[pd.DataFrame, pd.DataFrame]:
-    """One row per entry with mean and std (across seeds) of the main metrics; optionally the per-seed table too."""
+    """One row per entry: mean and std across seeds, plus paired profit gain over `baseline` if given."""
+    if baseline is not None and baseline not in entries:
+        raise ValueError(f"baseline {baseline!r} must be one of the entry names {list(entries)}")
     seeds = seeds if seeds is not None else [scenario.seed]
     per_seed_rows = []
     for seed in seeds:
@@ -102,6 +105,12 @@ def compare_policies(
         for metric in SUMMARY_METRICS:
             row[f"{metric}_mean"] = float(entry_rows[metric].mean())
             row[f"{metric}_std"] = float(np.std(entry_rows[metric], ddof=0))  # population std, so one seed gives 0
+        if baseline is not None:
+            # same seed = same customers, so per-seed differences remove most of the noise
+            baseline_profit = per_seed[per_seed["entry"] == baseline].set_index("seed")["profit"]
+            profit_gain = entry_rows.set_index("seed")["profit"] - baseline_profit
+            row["profit_gain_vs_baseline_mean"] = float(profit_gain.mean())
+            row["profit_gain_vs_baseline_std"] = float(np.std(profit_gain, ddof=0))
         summary_rows.append(row)
     summary = pd.DataFrame(summary_rows)
     return (summary, per_seed) if return_per_seed else summary

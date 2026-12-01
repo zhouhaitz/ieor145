@@ -34,7 +34,7 @@ from bakery_sim.interfaces import (
     ProductionContext,
     ProductionPolicy,
 )
-from bakery_sim.pricing import HistoricalPricingPolicy
+from bakery_sim.pricing import HistoricalPricingPolicy, ladder_price
 
 UNLIMITED_STOCK = 10**9
 VISIT_ID_STRIDE = 100_000  # visit_id = day_index * stride + customer sequence within the day
@@ -74,6 +74,11 @@ def validate_bake_quantities(
     scenario: Scenario, production_policy: ProductionPolicy, context: ProductionContext, quantities: dict[str, int]
 ) -> dict[str, int]:
     """Return units to bake per product (missing = 0); raise ValueError naming the policy if invalid."""
+    if not isinstance(quantities, dict):
+        raise ValueError(
+            f"Production policy {production_policy.name!r}.bake_quantities must return a dict "
+            f"{{product_id: units}}, got {type(quantities).__name__}"
+        )
     known_product_ids = {product.product_id for product in scenario.products}
     validated = dict.fromkeys(known_product_ids, 0)
     for product_id, units in quantities.items():
@@ -130,16 +135,34 @@ def format_options(available_options: list[OptionKey], prices: dict[OptionKey, f
 def check_decisions(
     scenario: Scenario,
     policy: PricingPolicy,
+    day_index: int,
     inventory: dict[OptionKey, int],
     decisions: dict[OptionKey, PriceDecision],
 ) -> None:
-    """Raise ValueError if a policy skips a stocked option or uses a price level off the ladder."""
+    """Raise ValueError naming the policy and the fix if its prices are malformed, missing or off the ladder."""
+    if not isinstance(decisions, dict):
+        raise ValueError(
+            f"Policy {policy.name!r}.prices must return a dict {{(product_id, age): PriceDecision}}, "
+            f"got {type(decisions).__name__}"
+        )
     for option, units in inventory.items():
         if units > 0 and option not in decisions:
-            raise ValueError(f"Policy {policy.name!r} set no price for stocked option {option}")
+            hint = " (keys must be (product_id, age) tuples, age 0 = fresh)" if option[0] in decisions else ""
+            raise ValueError(f"Policy {policy.name!r} set no price for stocked option {option}{hint}")
     for option, decision in decisions.items():
+        if not isinstance(decision, PriceDecision):
+            raise ValueError(
+                f"Policy {policy.name!r} returned {type(decision).__name__} for {option}; "
+                "build it with ladder_price(scenario, product_id, day_index, level)"
+            )
         if not any(math.isclose(decision.level, ladder_level) for ladder_level in scenario.price_ladder):
             raise ValueError(f"Policy {policy.name!r} used level {decision.level} for {option}, not on the ladder")
+        expected_price = ladder_price(scenario, option[0], day_index, decision.level).price
+        if abs(decision.price - expected_price) > 0.005:
+            raise ValueError(
+                f"Policy {policy.name!r} priced {option} at {decision.price} but level {decision.level} means "
+                f"{expected_price}; build decisions with ladder_price(...)"
+            )
 
 
 def serve_customer(
@@ -262,7 +285,9 @@ def simulate(
                 inventory=dict(inventory),
             )
             decisions = policy.prices(context)
-            check_decisions(scenario=scenario, policy=policy, inventory=inventory, decisions=decisions)
+            check_decisions(
+                scenario=scenario, policy=policy, day_index=day_index, inventory=inventory, decisions=decisions
+            )
             for (product_id, age), decision in decisions.items():
                 price_rows.append((day_index, hour, product_id, age, decision.price, decision.level, decision.reason))
             for customer_sequence, customer in customers_by_hour[hour]:

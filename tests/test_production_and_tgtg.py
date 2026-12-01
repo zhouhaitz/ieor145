@@ -171,3 +171,47 @@ def test_daily_summary_requires_menu_prices_for_tgtg(tgtg_scenario):
     run: Dataset = simulate_test(tgtg_scenario, FixedPricePolicy(), overbake(tgtg_scenario))
     with pytest.raises(ValueError, match="menu_prices"):
         run.daily_summary(unit_costs(tgtg_scenario), salvage_values(tgtg_scenario), tgtg=BAG_SETTINGS)
+
+
+class RawFloatPricing:
+    """Test policy: returns floats instead of PriceDecisions."""
+
+    name = "raw_float"
+
+    def prices(self, context) -> dict:
+        return {option: 5.0 for option, units in context.inventory.items() if units > 0}
+
+
+class HandBuiltPricing:
+    """Test policy: hand-built PriceDecision whose price does not match its level."""
+
+    name = "hand_built"
+
+    def prices(self, context) -> dict:
+        from bakery_sim.interfaces import PriceDecision
+
+        return {
+            option: PriceDecision(price=0.01, level=1.0, reason="policy")
+            for option, units in context.inventory.items()
+            if units > 0
+        }
+
+
+class ListProduction:
+    """Test policy: returns a list instead of a dict."""
+
+    name = "list_production"
+
+    def bake_quantities(self, context) -> list:
+        return [1, 2, 3]
+
+
+@pytest.mark.parametrize("policy, message", [(RawFloatPricing(), "ladder_price"), (HandBuiltPricing(), "means")])
+def test_malformed_prices_name_the_fix(small_scenario, policy, message):
+    with pytest.raises(ValueError, match=message):
+        simulate_test(small_scenario, policy)
+
+
+def test_bake_quantities_must_be_a_dict(small_scenario):
+    with pytest.raises(ValueError, match="must return a dict"):
+        simulate_test(small_scenario, FixedPricePolicy(), ListProduction())
