@@ -4,8 +4,10 @@ Day-by-day bakery simulation (Subagent B).
 For each day: day-old stock carries in (if enabled), scheduled batches are baked, each
 customer arrives in time order and picks items one at a time from what is on the shelf at
 the current hour's prices, and at closing leftovers are carried over (multi-day items, if
-enabled) or salvaged. Customers come from arrivals.draw_day_customers, so results depend
-on the policy only through prices.
+enabled) or sold in Too Good To Go bags / donated (or salvaged if the scenario has no TGTG).
+Customers come from arrivals.draw_day_customers, so results depend on the policies only through
+prices and bake quantities. Without a production policy the scenario's bake schedule is used;
+with one, everything is baked at opening from the policy's quantities.
 """
 
 from __future__ import annotations
@@ -13,6 +15,7 @@ from __future__ import annotations
 import math
 from collections import defaultdict
 from datetime import date, timedelta
+from numbers import Integral
 
 import pandas as pd
 
@@ -28,6 +31,8 @@ from bakery_sim.interfaces import (
     PriceDecision,
     PricingContext,
     PricingPolicy,
+    ProductionContext,
+    ProductionPolicy,
 )
 from bakery_sim.pricing import HistoricalPricingPolicy
 
@@ -58,6 +63,61 @@ def plan_batches(scenario: Scenario, day_of_week: str) -> dict[int, dict[str, in
             hour_plan = units_by_hour[batch.hour]
             hour_plan[product.product_id] = hour_plan.get(product.product_id, 0) + batch_size
     return units_by_hour
+
+
+def products_on_menu(scenario: Scenario, day_of_week: str) -> list[str]:
+    """Product ids whose available_days include this weekday."""
+    return [product.product_id for product in scenario.products if day_of_week in product.available_days]
+
+
+def validate_bake_quantities(
+    scenario: Scenario, production_policy: ProductionPolicy, context: ProductionContext, quantities: dict[str, int]
+) -> dict[str, int]:
+    """Return units to bake per product (missing = 0); raise ValueError naming the policy if invalid."""
+    known_product_ids = {product.product_id for product in scenario.products}
+    validated = dict.fromkeys(known_product_ids, 0)
+    for product_id, units in quantities.items():
+        if product_id not in known_product_ids:
+            raise ValueError(f"Production policy {production_policy.name!r} baked unknown product {product_id!r}")
+        if isinstance(units, bool) or not isinstance(units, Integral) or units < 0:
+            raise ValueError(
+                f"Production policy {production_policy.name!r} must bake a non-negative integer "
+                f"of {product_id!r}, got {units!r}"
+            )
+        if units > 0 and product_id not in context.available_product_ids:
+            raise ValueError(
+                f"Production policy {production_policy.name!r} baked {product_id!r}, "
+                f"which is not on the menu on {context.day_of_week}"
+            )
+        validated[product_id] = int(units)
+    return validated
+
+
+def fill_tgtg_bags(scenario: Scenario, leftover_units: dict[OptionKey, int]) -> tuple[int, dict[OptionKey, int]]:
+    """Fill TGTG bags with leftovers, most valuable first; returns (full bags, units in full bags per option)."""
+    tgtg = scenario.tgtg
+    units_in_full_bags = dict.fromkeys(leftover_units, 0)
+    if tgtg is None or tgtg.bag_capacity <= 0:
+        return 0, units_in_full_bags
+    by_descending_menu_price = sorted(
+        leftover_units, key=lambda option: (-scenario.product(option[0]).base_price, option[0], option[1])
+    )
+    full_bags = 0
+    current_bag_units: dict[OptionKey, int] = {}
+    current_bag_value = 0.0
+    for option in by_descending_menu_price:
+        menu_price = scenario.product(option[0]).base_price
+        for _ in range(leftover_units[option]):
+            current_bag_units[option] = current_bag_units.get(option, 0) + 1
+            current_bag_value += menu_price
+            if current_bag_value >= tgtg.bag_retail_value:
+                full_bags += 1
+                for bagged_option, bagged_units in current_bag_units.items():
+                    units_in_full_bags[bagged_option] += bagged_units
+                current_bag_units, current_bag_value = {}, 0.0
+                if full_bags == tgtg.bag_capacity:
+                    return full_bags, units_in_full_bags
+    return full_bags, units_in_full_bags
 
 
 def format_options(available_options: list[OptionKey], prices: dict[OptionKey, float]) -> str:
@@ -135,8 +195,9 @@ def simulate(
     day_indices: list[int],
     split: str,
     unlimited_inventory: bool = False,
+    production_policy: ProductionPolicy | None = None,
 ) -> Dataset:
-    """Run consecutive days under one policy; carryover state starts empty at the first day."""
+    """Run consecutive days; carryover starts empty. production_policy=None bakes the scenario's schedule."""
     day_rows: list[tuple] = []
     price_rows: list[tuple] = []
     choice_rows: list[tuple] = []
@@ -149,7 +210,7 @@ def simulate(
         day_of_week = arrivals.day_of_week_for(scenario, day_index)
         day_customers = arrivals.draw_day_customers(scenario, day_index)
         day_date = (first_date + timedelta(days=day_index)).isoformat()
-        day_rows.append((day_index, day_date, day_of_week, split, day_customers.demand_multiplier))
+        menu_product_ids = products_on_menu(scenario, day_of_week)
 
         inventory = dict.fromkeys(option_keys, 0)
         for (product_id, age), units in carryover.items():
@@ -157,9 +218,27 @@ def simulate(
         start_units = dict(inventory)
         if unlimited_inventory:
             # demand measurement: unlimited fresh stock only, so discounted day-old never competes with fresh
-            inventory = {option: UNLIMITED_STOCK if option[1] == 0 else 0 for option in option_keys}
+            inventory = {
+                option: UNLIMITED_STOCK if option[1] == 0 and option[0] in menu_product_ids else 0
+                for option in option_keys
+            }
 
-        planned_batches = plan_batches(scenario, day_of_week)
+        if production_policy is None:
+            planned_batches = plan_batches(scenario, day_of_week)
+        else:
+            production_context = ProductionContext(
+                scenario=scenario,
+                day_index=day_index,
+                day_of_week=day_of_week,
+                available_product_ids=list(menu_product_ids),
+            )
+            bake_quantities = validate_bake_quantities(
+                scenario=scenario,
+                production_policy=production_policy,
+                context=production_context,
+                quantities=production_policy.bake_quantities(production_context),
+            )
+            planned_batches = {scenario.open_hour: bake_quantities}
         baked_units = dict.fromkeys(option_keys, 0)
         for units_by_product in planned_batches.values():
             for product_id, units in units_by_product.items():
@@ -201,13 +280,19 @@ def simulate(
                 )
 
         carryover = {}
+        leftover_units = {option: 0 if unlimited_inventory else inventory[option] for option in option_keys}
+        carried_units = {}
         for option in option_keys:
             product_id, age = option
-            leftover_units = 0 if unlimited_inventory else inventory[option]
             can_carry = scenario.carryover_enabled and age + 1 < scenario.product(product_id).shelf_life_days
-            carried_units = leftover_units if can_carry else 0
-            if carried_units > 0:
-                carryover[option] = carried_units
+            carried_units[option] = leftover_units[option] if can_carry else 0
+            if carried_units[option] > 0:
+                carryover[option] = carried_units[option]
+        not_carried_units = {option: leftover_units[option] - carried_units[option] for option in option_keys}
+        tgtg_bags, tgtg_units = fill_tgtg_bags(scenario, not_carried_units)
+        day_rows.append((day_index, day_date, day_of_week, split, day_customers.demand_multiplier, tgtg_bags))
+        for option in option_keys:
+            product_id, age = option
             inventory_rows.append(
                 (
                     day_index,
@@ -216,11 +301,11 @@ def simulate(
                     start_units[option],
                     baked_units[option],
                     sold_units[option],
-                    carried_units,
-                    leftover_units - carried_units,
+                    carried_units[option],
+                    not_carried_units[option],
                     sellout_minutes.get(option, float("nan")),
-                    0,
-                    leftover_units - carried_units,
+                    tgtg_units[option],
+                    not_carried_units[option] - tgtg_units[option],
                 )
             )
 
@@ -243,11 +328,14 @@ def simulate_history(scenario: Scenario) -> Dataset:
     )
 
 
-def simulate_test(scenario: Scenario, policy: PricingPolicy) -> Dataset:
-    """Test days (n_history_days..n_days-1) under the given policy, split='test'."""
+def simulate_test(
+    scenario: Scenario, policy: PricingPolicy, production_policy: ProductionPolicy | None = None
+) -> Dataset:
+    """Test days (n_history_days..n_days-1) under the given policies, split='test'."""
     return simulate(
         scenario=scenario,
         policy=policy,
         day_indices=list(range(scenario.n_history_days, scenario.n_days)),
         split="test",
+        production_policy=production_policy,
     )

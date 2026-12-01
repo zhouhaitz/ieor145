@@ -23,9 +23,7 @@ def base_prices(scenario: Scenario) -> dict[OptionKey, float]:
 def test_probabilities_sum_to_one(baseline_scenario: Scenario) -> None:
     options = baseline_scenario.option_keys()
     for customer_type in baseline_scenario.customer_types:
-        probabilities = choice_probabilities(
-            baseline_scenario, customer_type, options, base_prices(baseline_scenario)
-        )
+        probabilities = choice_probabilities(baseline_scenario, customer_type, options, base_prices(baseline_scenario))
         assert sum(probabilities.values()) == pytest.approx(1.0)
         assert set(probabilities) == {None, *options}
 
@@ -46,9 +44,7 @@ def test_day_old_is_less_likely_than_fresh_at_same_price(baseline_scenario: Scen
     customer_type = baseline_scenario.customer_type("regular")
     same_price = baseline_scenario.product("sourdough").base_price
     prices = {FRESH_SOURDOUGH: same_price, DAY_OLD_SOURDOUGH: same_price}
-    probabilities = choice_probabilities(
-        baseline_scenario, customer_type, [FRESH_SOURDOUGH, DAY_OLD_SOURDOUGH], prices
-    )
+    probabilities = choice_probabilities(baseline_scenario, customer_type, [FRESH_SOURDOUGH, DAY_OLD_SOURDOUGH], prices)
     assert probabilities[DAY_OLD_SOURDOUGH] < probabilities[FRESH_SOURDOUGH]
 
 

@@ -89,7 +89,7 @@ class ProductionPolicy(Protocol):
 
 
 TABLE_COLUMNS = {
-    "days": ["day_index", "date", "day_of_week", "split", "demand_multiplier"],
+    "days": ["day_index", "date", "day_of_week", "split", "demand_multiplier", "tgtg_bags"],
     "prices": ["day_index", "hour", "product_id", "age", "price", "price_level", "price_reason"],
     "choices": [
         "day_index",
@@ -121,6 +121,7 @@ TABLE_COLUMNS = {
 # choices.options format: "croissant@0:5.00;sourdough@1:3.85" = every (product@age:price) on the
 # shelf at that pick. A walk-out/stop is chosen_product_id="none", chosen_age=-1, price_paid=0.0.
 # inventory.wasted_units = leftovers not carried over = tgtg_units (sold in TGTG bags) + donated_units.
+# days.tgtg_bags = TGTG bags sold that day (0 when the scenario has no TGTG).
 # inventory.sellout_minute is NaN if that (product, age) never ran out that day.
 OPTION_SEPARATOR = ";"
 NO_PURCHASE = "none"

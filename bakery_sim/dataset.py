@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from bakery_sim.config import TgtgSettings
 from bakery_sim.interfaces import NO_PURCHASE, TRUTH_ONLY_COLUMNS
 
 TABLE_NAMES = ["days", "prices", "choices", "inventory"]
@@ -66,10 +67,17 @@ class Dataset:
             unit_price=("price_paid", "mean"),
         )
 
-    def daily_summary(self, unit_costs: dict[str, float], salvage_values: dict[str, float]) -> pd.DataFrame:
-        """Per day x product: baked, sold, revenue, wasted, salvage_revenue, cost, profit."""
+    def daily_summary(
+        self,
+        unit_costs: dict[str, float],
+        salvage_values: dict[str, float],
+        tgtg: TgtgSettings | None = None,
+        menu_prices: dict[str, float] | None = None,
+    ) -> pd.DataFrame:
+        """Per day x product: baked, sold, revenue, wasted, tgtg/donated units, salvage_revenue, cost, profit."""
         keys = ["day_index", "product_id"]
-        stock = self.inventory.groupby(keys, as_index=False)[["baked_units", "sold_units", "wasted_units"]].sum()
+        unit_columns = ["baked_units", "sold_units", "wasted_units", "tgtg_units", "donated_units"]
+        stock = self.inventory.groupby(keys, as_index=False)[unit_columns].sum()
         revenue = (
             self._purchases()
             .rename(columns={"chosen_product_id": "product_id"})
@@ -78,7 +86,10 @@ class Dataset:
         )
         summary = stock.merge(revenue, on=keys, how="left")
         summary["revenue"] = summary["revenue"].fillna(0.0)
-        summary["salvage_revenue"] = summary["wasted_units"] * summary["product_id"].map(salvage_values)
+        if tgtg is None:
+            summary["salvage_revenue"] = summary["wasted_units"] * summary["product_id"].map(salvage_values)
+        else:
+            summary["salvage_revenue"] = self._tgtg_revenue_by_product(summary, tgtg, menu_prices)
         summary["cost"] = summary["baked_units"] * summary["product_id"].map(unit_costs)
         summary["profit"] = summary["revenue"] + summary["salvage_revenue"] - summary["cost"]
         column_order = [
@@ -88,11 +99,25 @@ class Dataset:
             "sold_units",
             "revenue",
             "wasted_units",
+            "tgtg_units",
+            "donated_units",
             "salvage_revenue",
             "cost",
             "profit",
         ]
         return summary[column_order]
+
+    def _tgtg_revenue_by_product(
+        self, summary: pd.DataFrame, tgtg: TgtgSettings, menu_prices: dict[str, float] | None
+    ) -> pd.Series:
+        """Each day's bag revenue split across products by the menu value of their TGTG units."""
+        if menu_prices is None:
+            raise ValueError("daily_summary needs menu_prices to split TGTG revenue across products")
+        tgtg_menu_value = summary["tgtg_units"] * summary["product_id"].map(menu_prices)
+        day_menu_value = tgtg_menu_value.groupby(summary["day_index"]).transform("sum")
+        bags_by_day = summary["day_index"].map(self.days.set_index("day_index")["tgtg_bags"])
+        share_of_day = (tgtg_menu_value / day_menu_value).fillna(0.0)
+        return bags_by_day * tgtg.bag_price * share_of_day
 
     def save(self, directory: str | Path) -> None:
         """Write days.csv, prices.csv, choices.csv, inventory.csv to `directory`."""
