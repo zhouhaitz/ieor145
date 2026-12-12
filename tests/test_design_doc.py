@@ -70,3 +70,10 @@ def test_committed_design_doc_equals_a_fresh_render(tmp_path):
     run_design_doc(config_path=CONFIG_PATH, template_path=TEMPLATE_PATH, output_path=fresh_path)
     assert DESIGN_PATH.read_text() == fresh_path.read_text()
     assert not re.search(r"\{[a-z][a-z0-9_]*\}", fresh_path.read_text()), "an unfilled placeholder is left"
+
+
+def test_template_covers_the_test_bake_the_m1_caveat_and_the_day_old_argument():
+    template_text = (Path(__file__).parents[1] / "docs" / "simulation_design.template.md").read_text()
+    assert "| Test-day bake | Newsvendor" in template_text
+    assert "deeper than the" in template_text and "M1" in template_text
+    assert "more than half" in template_text and "0.50 and 0.80" in template_text
