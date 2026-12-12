@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import asdict, dataclass, field, replace
+from functools import cached_property
 from pathlib import Path
 
 DAYS_OF_WEEK = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
@@ -107,8 +108,13 @@ class Scenario:
     def n_days(self) -> int:
         return self.n_history_days + self.n_test_days
 
+    @cached_property
+    def _products_by_id(self) -> dict[str, Product]:
+        return {product.product_id: product for product in self.products}
+
     def product(self, product_id: str) -> Product:
-        return next(product for product in self.products if product.product_id == product_id)
+        """Look up a product by id; raises KeyError if the id is unknown."""
+        return self._products_by_id[product_id]
 
     def customer_type(self, type_id: str) -> CustomerType:
         return next(customer_type for customer_type in self.customer_types if customer_type.type_id == type_id)

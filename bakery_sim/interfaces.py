@@ -94,7 +94,7 @@ class ProductionPolicy(Protocol):
 
 TABLE_COLUMNS = {
     "days": ["day_index", "date", "day_of_week", "split", "demand_multiplier"],
-    "prices": ["day_index", "hour", "product_id", "age", "price", "price_level", "price_reason"],
+    "prices": ["day_index", "hour", "minute", "product_id", "age", "price", "price_level", "price_reason"],
     "choices": [
         "day_index",
         "visit_id",
