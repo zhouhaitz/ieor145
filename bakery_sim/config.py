@@ -85,6 +85,7 @@ class HistoricalPricing:
     daily_deal_probability: float = 0.0  # chance a day has a "deal of the day" on one random fresh item
     daily_deal_levels: list[float] = field(default_factory=list)  # ladder levels a deal can use
     daily_deal_hours: int = 2  # consecutive hours a deal lasts (never in the end-of-day hours)
+    daily_deal_item_count: int = 1  # distinct fresh items discounted on a deal day
 
 
 @dataclass(frozen=True)
