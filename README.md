@@ -1,93 +1,60 @@
 # IEOR 145: dynamic pricing for a bakery
 
-A synthetic Acme Bread simulator for our IEOR 145 project. We write a production policy (Stage 1: how much to bake) and a dynamic pricing policy (Stage 2: what to charge each hour), then score them on the same simulated customers.
+A synthetic Acme Bread simulator for our IEOR 145 project. We write pricing policies and score them on the same simulated customers; production is fixed and shared (a newsvendor bake), so profit differences come from prices alone. The Too Good To Go resale bags of earlier versions were removed.
 
 **Plan and experiment questions:** [project doc](https://claude.ai/artifact/LcG7B8nQT2kfi8N5SjYxUu)
 
-## Quickstart (teammates)
-1. Open `notebooks/experiments.ipynb` locally, or in [Colab](https://colab.research.google.com/github/zhouhaitz/ieor145/blob/main/notebooks/experiments.ipynb) (its first cell clones the repo and installs requirements).
-2. Run all (about 3 minutes). You get baselines, two worked examples, a comparison table, a profit vs. waste plot and a stress test.
-3. Edit section 6 (`MyPricingPolicy`, `MyProductionPolicy`), run all again, and copy the table and plot into the report.
+## Quickstart
+1. `pip install -r requirements.txt`, or open the notebook in [Colab](https://colab.research.google.com/github/zhouhaitz/ieor145/blob/main/notebooks/experiments.ipynb) (its first cell clones the repo).
+2. Open `notebooks/experiments.ipynb` and run all (about 1 minute). It loads the history, runs the M1 baseline and three static rule examples, fits the price-aware MNL, runs a per-customer DP stub and compares everything.
+3. Add your policy as another entry in the comparison and copy the table into the report.
 
-Locally: `pip install -r requirements.txt`, then open the notebook in Jupyter or VS Code (it works from the repo root or `notebooks/`). Headless: `python -c "import nbformat; from nbclient import NotebookClient; nb = nbformat.read('notebooks/experiments.ipynb', 4); NotebookClient(nb, kernel_name='python3').execute()"`.
+The notebook runs from the repo root or from `notebooks/`. Check the repo with `make check`.
 
-## Write a policy
+## Write a pricing policy
 ```python
-class MyPricingPolicy:
+class MyPricing:
     name = "my_pricing"
-    def prices(self, context) -> dict[tuple[str, int], PriceDecision]: ...    # called once per open hour
-
-class MyProductionPolicy:
-    name = "my_production"
-    def bake_quantities(self, context) -> dict[str, int]: ...                 # called once each morning
+    def prices(self, context) -> dict[tuple[str, int], PriceDecision]: ...
 ```
-- Pricing `context`: `scenario`, `day_index`, `day_of_week`, `hour`, `inventory` (`{(product_id, age): units on the shelf}`). Return a price for every item in stock via `ladder_price(scenario, product_id, day_index, level)`; levels are 1.0, 0.85, 0.70, 0.55, 0.40 of the menu price.
-- Production `context`: `scenario`, `day_index`, `day_of_week`, `available_product_ids`. Return units to bake (0 for anything not available).
-- **History is not on the context:** pass `register` / `door_counter` (from `simulate_history(scenario).view(...)`) into your class's `__init__`, as the notebook does.
-- **Always build prices with `ladder_price`.** A hand-built `PriceDecision` whose price does not match its level is rejected; errors name your policy and the fix.
-- **Rules (honor system, not enforced):** use only the history (`register` = purchases; `door_counter` = purchases plus walk-outs, rows with `chosen_product_id == "none"`) and the menu (`scenario.products`, `scenario.price_ladder`, `scenario.open_hours`). Never read `scenario.customer_types`, `scenario.type_share` or the `truth` view: those are the hidden customer parameters. `MyopicMnlPolicy` is an oracle benchmark that does exactly that; do not imitate it.
-- **Terms:** `level` = fraction of today's menu price (1.0 = full). `age` is always 0 here (nothing is sold day-old), but keys stay `(product_id, age)`. `inventory` lists every item, with 0 for items not on the shelf. Menu prices rise 5% from history day 30 (`ladder_price` includes it). `register.inventory` also has `baked_units` and `sellout_minute` (useful for censored demand).
-- **Comparing:** use `compare_policies(..., baseline="fixed + historical bake")` and read `profit_gain_vs_baseline` (paired by seed, so far less noisy than overlapping means). 3 seeds while iterating, 5+ for the report.
+- **Hourly (default):** `prices` is called at the start of each open hour. `context` has `scenario`, `day_index`, `day_of_week`, `hour` and `inventory` (`{(product_id, age): units on the shelf}`).
+- **Per customer:** set the class attribute `reprice_every_customer = True` and `prices` is called before every customer. `context` also has `minute` (since opening) and `customers_served_today`. Solve any DP once each morning and only look it up here (see section 6 of the notebook).
+- Return a decision for every item in stock, built with `ladder_price(scenario, product_id, day_index, level)`. Levels are fractions of the menu price on a 10% grid (1.0, 0.9, ..., 0.1). A hand-built `PriceDecision` that does not match its level is rejected, and the error names your policy.
+- **Static rules:** `RuleBasedPricing([PriceRule(level, hours, product_ids, ages)])` sets a level for matching hours, items and ages (the deepest discount wins; no match means menu price). `day_old_by_age_rules(discount_per_day)` discounts day-old items by age. `FixedPricePolicy` is the M1 baseline: menu price, day-old at the history's 50% off.
+- **Rules of the game (honor system):** use only the history (`register` = purchases; `door_counter` = purchases plus walk-outs) and the menu (`scenario.products`, `scenario.price_ladder`, `scenario.open_hours`). Never read `scenario.customer_types` or the `truth` view: those are the hidden customer parameters.
+- Pass history into your class's `__init__`; the context does not carry it.
+- **Compare** with `compare_policies(scenario, entries, seeds=DEFAULT_TEST_SEEDS, baseline="M1 static")` and read `profit_gain_vs_baseline` (paired by seed, far less noisy than overlapping means).
+
+## Price-aware MNL kit
+`fit_price_aware_mnl(door_counter.choices, scenario)` fits one value `mu` per (item, age) and a shared price sensitivity `alpha` by maximum likelihood. `purchase_probabilities(model, offered_levels)` gives the chance of each offered copy (and of leaving) at the given price levels. The model, the fit and how to use it in a DP are in [`docs/price_aware_mnl.md`](docs/price_aware_mnl.md).
 
 ## How the simulated bakery works
-- **Arrivals:** a non-homogeneous Poisson process. The hourly shape comes from Google Popular Times, scaled to about 300 customers per day, times a random daily multiplier.
-- **Basket:** each customer plans 1 + Poisson(1.1) picks.
-- **Choice:** each pick is a multinomial logit choice: the in-stock item with the best value minus price, or leave without buying.
-- **Value and spread:** value = s x appeal x price (s = 0.6, appeal 1.0 for all items) with logistic noise of 20% of price.
-- **Menu:** 41 Acme items; the 3 challahs sell Friday to Sunday only. Nothing is sold day-old.
-- **Baking:** everything is baked at opening (7:00), for every policy including the historical one.
-- **Leftovers:** at close they fill Too Good To Go (TGTG) bags ($18 of items sold for $5.99, of which TGTG keeps about 34%, so Acme nets about $3.95 a bag; at most 8 a day); the rest is donated and earns nothing.
-- **History vs. test:** 60 history days under the historical pricing (menu price, 30% off the last hour, promos, random deals), then 30 test days where your policies decide. Profit = revenue + TGTG revenue - 30% unit cost of everything baked.
+41 Acme items, about 300 customers a day on the Popular Times hourly shape, each planning 1 + Poisson(1.1) picks, each pick a price-aware MNL choice among the items in stock (fresh and day-old) or leaving. Unsold items with shelf life left are sold day-old tomorrow; the rest is waste and earns $0. Every assumption, its justification and whether it is sourced, assumed or calibrated are in [`docs/simulation_design.md`](docs/simulation_design.md), with sources in [`docs/sources.md`](docs/sources.md).
 
-## Sourced vs. assumed
-| Input | Status |
-| --- | --- |
-| Menu items, prices, weekday availability | Sourced (Acme menu data; mostly Ferry Building online prices as a proxy) |
-| Hourly traffic shape | Sourced (Google Popular Times) |
-| Basket size 1 + Poisson(1.1) | Sourced (public bakery transaction log) |
-| TGTG bag value $18, price $5.99 | Sourced (Acme Berkeley listing) |
-| TGTG fee about 34% of the bag price | Sourced (NJ Legislature 2025: about $1.70 of a $5 bag) |
-| Value scale s, spread fraction | Calibrated to report-card bands |
-| Unit cost 30%, 300 customers/day, one customer type, equal appeal, 8 bags/day | Assumed |
-
-Full list with links: [`docs/sources.md`](docs/sources.md).
-
-## Repo layout
-| Path | What it is |
-| --- | --- |
-| `notebooks/experiments.ipynb` | Start here: baselines, examples, your policies, comparison |
-| `notebooks/generate_synthetic_data.ipynb` | Older 4-item baseline bakery, writes CSV zips |
-| `bakery_sim/simulator.py` | `simulate_history`, `simulate_test` |
-| `bakery_sim/interfaces.py` | Policy contexts and `PriceDecision` |
-| `bakery_sim/pricing.py`, `example_policies.py` | Baseline and example policies, `ladder_price` |
-| `bakery_sim/evaluate.py` | `compare_policies`, `scenario_variant` |
-| `bakery_sim/estimate.py` | Fit the choice model from history |
-| `bakery_sim/acme.py`, `calibrate.py` | Build and calibrate the Acme scenario |
-| `configs/acme_inputs.json` / `acme.json` | Editable inputs / calibrated scenario (do not hand-edit `acme.json`) |
-| `docs/sources.md`, `docs/data/` | Where every number comes from, raw data |
-| `tests/` | Fast and slow checks |
+## Standard output
+`run_summary(dataset, scenario)` turns one run into four tables: `purchases`, `sales_by_hour`, `inventory` and `daily_totals`. `save_run_summary(summary, directory)` writes them as CSVs; share those so everyone's results have the same format.
 
 ## Commands
 ```
-make check        # fast tests + lint (run after every change)
-make check-all    # adds slow statistical tests and runs the notebooks
+make check        # lint + fast tests (run after every change)
+make check-all    # adds slow statistical tests and runs the notebooks (a few minutes)
 
-python -m bakery_sim generate --config configs/acme.json --out data/acme   # CSV zip of the history (one dataset: Acme has no carryover)
+python -m bakery_sim generate --config configs/acme.json --out data/acme    # CSV zip of the history
+python -m bakery_sim design-doc --config configs/acme.json --out docs/simulation_design.md
 
 # Change an assumption: edit configs/acme_inputs.json (or constants in bakery_sim/acme.py), then
 python -m bakery_sim build-acme --csv docs/data/acme_products_enriched.csv --base configs/baseline_inputs.json --out configs/acme_inputs.json
-python -m bakery_sim calibrate --config configs/acme_inputs.json --write configs/acme.json --log docs/acme_calibration_log.csv --level-scales 0.5,0.6,0.7,0.8,0.9 --spread-scales 0.4,0.6,0.8,1.0 --basket-scales 1.0 --tune average_ticket,price_elasticity,purchase_rate
+python -m bakery_sim calibrate --config configs/acme_inputs.json --write configs/acme.json --log docs/acme_calibration_log.csv --level-scales 0.5,0.55,0.6,0.65,0.7,0.8 --spread-scales 0.6,0.8,1.0 --basket-scales 1.0 --tune average_ticket,price_elasticity,purchase_rate   # also recorded in the _comment of configs/acme.json
+python -m bakery_sim design-doc --config configs/acme.json --out docs/simulation_design.md   # then refresh the design doc
 ```
-Never edit simulator outputs; change inputs and rerun.
+Never edit simulator outputs or `configs/acme.json` by hand; change inputs and rerun. `notebooks/generate_synthetic_data.ipynb` is the older 4-item baseline bakery.
 
 ## Limitations
-- One customer type: no commuters vs. browsers, so no price discrimination by segment.
+- One customer type: no commuters versus browsers, so no price discrimination by segment.
 - Substitution follows the logit model (IIA): removing an item shifts demand to the others in proportion to their shares.
-- Equal appeal for all items.
-- Basket size does not depend on price or time of day.
+- Item popularity and the day-old value share (0.65) are synthetic; there is no sales data by item.
 - No within-day freshness: an item is as good at 4pm as at 7am.
-- All TGTG bags sell, with no cannibalization of full-price sales.
-- Unit cost of 30% is assumed. After TGTG's fee a bagged item recovers about 22% of its menu value, below unit cost, so over-baking is never free. TGTG's $89 annual fee (about $0.24 a day) is ignored.
+- The newsvendor bake ignores day-old stock already on the shelf.
+- 300 customers a day and a 30% unit cost are assumed.
 - Prices are mostly Ferry Building online proxies, not Berkeley shelf prices.
-- 300 customers per day is assumed.
-- The basket-size source includes drinks.
+- The same hours every day, including weekends.
