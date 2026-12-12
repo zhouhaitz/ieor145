@@ -5,7 +5,16 @@ import math
 import pytest
 
 from bakery_sim.interfaces import PricingContext
-from bakery_sim.pricing import FixedPricePolicy, HistoricalPricingPolicy, current_menu_price, ladder_price
+from bakery_sim.pricing import (
+    FixedPricePolicy,
+    HistoricalPricingPolicy,
+    PriceRule,
+    RuleBasedPricing,
+    current_menu_price,
+    daily_deal,
+    day_old_by_age_rules,
+    ladder_price,
+)
 
 MONDAY_INDEX = 0
 TUESDAY_INDEX = 1
@@ -134,24 +143,162 @@ def test_all_historical_levels_are_on_ladder(baseline_scenario):
 
 
 def test_daily_deal_is_deterministic_and_avoids_end_of_day(baseline_scenario):
-    from bakery_sim.pricing import daily_deal
-
     historical = baseline_scenario.historical_pricing
     first_end_of_day_hour = baseline_scenario.close_hour - historical.end_of_day_hours
     deals = [daily_deal(baseline_scenario, day_index) for day_index in range(200)]
     assert deals == [daily_deal(baseline_scenario, day_index) for day_index in range(200)]
     active_deals = [deal for deal in deals if deal is not None]
     assert abs(len(active_deals) / 200 - historical.daily_deal_probability) < 0.1
-    for _product_id, hours, level in active_deals:
-        assert max(hours) < first_end_of_day_hour and min(hours) >= baseline_scenario.open_hour
-        assert level in historical.daily_deal_levels
+    for deal in active_deals:
+        assert max(deal.hours) < first_end_of_day_hour and min(deal.hours) >= baseline_scenario.open_hour
+        assert set(deal.levels_by_product.values()) <= set(historical.daily_deal_levels)
 
 
 def test_no_deals_when_probability_is_zero(baseline_scenario):
-    from bakery_sim.pricing import daily_deal
-
     historical = type(baseline_scenario.historical_pricing)(
         **{**baseline_scenario.historical_pricing.__dict__, "daily_deal_probability": 0.0}
     )
     no_deal_scenario = baseline_scenario.with_overrides(historical_pricing=historical)
     assert all(daily_deal(no_deal_scenario, day_index) is None for day_index in range(50))
+
+
+def with_historical_changes(scenario, **changes):
+    historical = type(scenario.historical_pricing)(**{**scenario.historical_pricing.__dict__, **changes})
+    return scenario.with_overrides(historical_pricing=historical)
+
+
+def test_single_item_deal_matches_the_pre_multi_item_random_draws(baseline_scenario):
+    # reference draws copied from the single-item implementation: probability, start hour, product, level
+    import numpy as np
+
+    from bakery_sim.pricing import DEAL_STREAM_ID
+
+    historical = baseline_scenario.historical_pricing
+    for day_index in range(30):
+        rng = np.random.default_rng(np.random.SeedSequence([baseline_scenario.seed, day_index, DEAL_STREAM_ID]))
+        deal = daily_deal(baseline_scenario, day_index)
+        if rng.random() >= historical.daily_deal_probability:
+            assert deal is None
+            continue
+        last_start = baseline_scenario.close_hour - historical.end_of_day_hours - historical.daily_deal_hours
+        start_hour = int(rng.choice(list(range(baseline_scenario.open_hour, last_start + 1))))
+        product_id = str(rng.choice([product.product_id for product in baseline_scenario.products]))
+        level = float(rng.choice(historical.daily_deal_levels))
+        assert deal.hours == list(range(start_hour, start_hour + historical.daily_deal_hours))
+        assert deal.levels_by_product == {product_id: level}
+
+
+def test_multi_item_deal_picks_distinct_products_in_one_shared_window(baseline_scenario):
+    scenario = with_historical_changes(baseline_scenario, daily_deal_probability=1.0, daily_deal_item_count=3)
+    for day_index in range(20):
+        deal = daily_deal(scenario, day_index)
+        assert len(deal.levels_by_product) == 3
+        assert len(deal.hours) == scenario.historical_pricing.daily_deal_hours
+        assert set(deal.levels_by_product.values()) <= set(scenario.historical_pricing.daily_deal_levels)
+
+
+def test_multi_item_deal_gives_products_independent_levels(baseline_scenario):
+    scenario = with_historical_changes(
+        baseline_scenario, daily_deal_probability=1.0, daily_deal_item_count=3, daily_deal_levels=[0.5, 0.7, 0.85]
+    )
+    level_sets = {frozenset(daily_deal(scenario, day_index).levels_by_product.values()) for day_index in range(30)}
+    assert any(len(level_set) > 1 for level_set in level_sets)
+
+
+def test_deal_item_count_above_product_count_is_rejected(baseline_scenario):
+    too_many = len(baseline_scenario.products) + 1
+    scenario = with_historical_changes(baseline_scenario, daily_deal_probability=1.0, daily_deal_item_count=too_many)
+    with pytest.raises(ValueError, match="daily_deal_item_count"):
+        daily_deal(scenario, 0)
+
+
+def test_historical_policy_discounts_every_deal_product_during_the_window(baseline_scenario):
+    scenario = with_historical_changes(baseline_scenario, daily_deal_probability=1.0, daily_deal_item_count=2)
+    deal = daily_deal(scenario, MONDAY_INDEX)
+    policy = HistoricalPricingPolicy(scenario)
+    in_window = policy.prices(stocked_context(scenario, MONDAY_INDEX, "Mon", hour=deal.hours[0]))
+    deal_options = {option for option, decision in in_window.items() if decision.reason == "deal"}
+    assert deal_options == {(product_id, 0) for product_id in deal.levels_by_product}
+    for product_id, level in deal.levels_by_product.items():
+        assert in_window[(product_id, 0)].level == level
+    after_window = policy.prices(stocked_context(scenario, MONDAY_INDEX, "Mon", hour=deal.hours[-1] + 1))
+    assert "deal" not in {decision.reason for decision in after_window.values()}
+
+
+def test_fixed_policy_defaults_day_old_level_to_the_bakery_historical_level(baseline_scenario):
+    context = stocked_context(baseline_scenario, MONDAY_INDEX, "Mon", hour=10)
+    historical_level = baseline_scenario.historical_pricing.day_old_level
+    decisions = FixedPricePolicy().prices(context)
+    day_old_levels = {decision.level for (_, age), decision in decisions.items() if age == 1}
+    assert day_old_levels == {historical_level}
+
+
+def test_fixed_policy_explicit_day_old_level_still_wins(baseline_scenario):
+    context = stocked_context(baseline_scenario, MONDAY_INDEX, "Mon", hour=10)
+    decisions = FixedPricePolicy(day_old_level=0.4).prices(context)
+    assert {decision.level for (_, age), decision in decisions.items() if age == 1} == {0.4}
+
+
+@pytest.fixture
+def ten_percent_scenario(baseline_scenario):
+    """Baseline with a 10%-step price ladder, like the Acme config."""
+    return baseline_scenario.with_overrides(price_ladder=[1.0, 0.9, 0.8, 0.7, 0.6, 0.5, 0.4])
+
+
+def levels_of(decisions):
+    return {option: decision.level for option, decision in decisions.items()}
+
+
+def test_store_wide_happy_hour_discounts_everything_only_in_its_hours(ten_percent_scenario):
+    policy = RuleBasedPricing([PriceRule(level=0.5, hours=[15, 16])], name="happy_hour")
+    happy = levels_of(policy.prices(stocked_context(ten_percent_scenario, MONDAY_INDEX, "Mon", hour=15)))
+    regular = levels_of(policy.prices(stocked_context(ten_percent_scenario, MONDAY_INDEX, "Mon", hour=12)))
+    assert set(happy.values()) == {0.5}
+    assert set(regular.values()) == {1.0}
+    assert policy.name == "happy_hour"
+
+
+def test_popular_items_only_discount(ten_percent_scenario):
+    popular = [ten_percent_scenario.products[0].product_id]
+    policy = RuleBasedPricing([PriceRule(level=0.8, product_ids=popular)], name="popular_discount")
+    levels = levels_of(policy.prices(stocked_context(ten_percent_scenario, MONDAY_INDEX, "Mon", hour=10)))
+    for (product_id, _age), level in levels.items():
+        assert level == (0.8 if product_id in popular else 1.0)
+
+
+def test_day_old_by_age_rules_discount_deeper_with_age(ten_percent_scenario):
+    policy = RuleBasedPricing(day_old_by_age_rules(discount_per_day=0.1), name="day_old_by_age")
+    levels = levels_of(policy.prices(stocked_context(ten_percent_scenario, MONDAY_INDEX, "Mon", hour=10)))
+    for (_product_id, age), level in levels.items():
+        assert level == pytest.approx(1 - 0.1 * age)
+
+
+def test_overlapping_rules_take_the_deepest_discount(ten_percent_scenario):
+    rules = [PriceRule(level=0.7), PriceRule(level=0.5, hours=[10]), PriceRule(level=0.9, hours=[10])]
+    policy = RuleBasedPricing(rules, name="overlap")
+    ten_oclock = policy.prices(stocked_context(ten_percent_scenario, MONDAY_INDEX, "Mon", hour=10))
+    eleven_oclock = policy.prices(stocked_context(ten_percent_scenario, MONDAY_INDEX, "Mon", hour=11))
+    assert set(levels_of(ten_oclock).values()) == {0.5}
+    assert set(levels_of(eleven_oclock).values()) == {0.7}
+
+
+def test_no_matching_rule_means_full_price(ten_percent_scenario):
+    policy = RuleBasedPricing([PriceRule(level=0.5, hours=[99])], name="never")
+    decisions = policy.prices(stocked_context(ten_percent_scenario, MONDAY_INDEX, "Mon", hour=10))
+    assert {decision.level for decision in decisions.values()} == {1.0}
+    assert RuleBasedPricing([], name="empty").prices(
+        stocked_context(ten_percent_scenario, MONDAY_INDEX, "Mon", hour=10)
+    )
+
+
+def test_rule_based_policy_skips_unstocked_options(ten_percent_scenario):
+    context = stocked_context(ten_percent_scenario, MONDAY_INDEX, "Mon", hour=10)
+    context.inventory[("croissant", 0)] = 0
+    decisions = RuleBasedPricing([PriceRule(level=0.5)], name="all").prices(context)
+    assert ("croissant", 0) not in decisions
+
+
+def test_rule_level_off_the_ladder_raises_a_clear_error(ten_percent_scenario):
+    policy = RuleBasedPricing([PriceRule(level=0.123)], name="bad")
+    with pytest.raises(ValueError, match="price ladder"):
+        policy.prices(stocked_context(ten_percent_scenario, MONDAY_INDEX, "Mon", hour=10))
