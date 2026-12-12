@@ -38,14 +38,12 @@ def tiny_dataset() -> Dataset:
     return Dataset(
         scenario_id="tiny",
         days=pd.DataFrame(
-            [(0, "2026-09-07", "Mon", "history", 1.0, 0), (1, "2026-09-08", "Tue", "history", 1.0, 0)],
+            [(0, "2026-09-07", "Mon", "history", 1.0), (1, "2026-09-08", "Tue", "history", 1.0)],
             columns=TABLE_COLUMNS["days"],
         ),
         prices=pd.DataFrame(columns=TABLE_COLUMNS["prices"]),
         choices=pd.DataFrame(choice_rows, columns=TABLE_COLUMNS["choices"]),
-        inventory=pd.DataFrame(
-            [(0, "croissant", 0, 0, 100, 60, 0, 10, np.nan, 0, 10)], columns=TABLE_COLUMNS["inventory"]
-        ),
+        inventory=pd.DataFrame([(0, "croissant", 0, 0, 100, 60, 0, 10, np.nan)], columns=TABLE_COLUMNS["inventory"]),
     )
 
 
@@ -120,3 +118,12 @@ def test_expected_shape_of_calibrated_baseline_is_inside_the_band(baseline_scena
 def test_calibrated_baseline_report_card(baseline_scenario):
     card = report_card(simulate_history(baseline_scenario), baseline_scenario)
     assert card["passed"].all(), format_report_card(card)
+
+
+def test_price_elasticity_uses_the_first_ladder_step_below_menu_price():
+    from bakery_sim.config import load_scenario
+    from bakery_sim.report_card import elasticity_cut_level, price_elasticity
+
+    acme = load_scenario("configs/acme_inputs.json")
+    assert elasticity_cut_level(acme) == 0.9
+    assert price_elasticity(acme, n_days=3) > 0

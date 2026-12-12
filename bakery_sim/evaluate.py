@@ -3,22 +3,30 @@ Policy evaluation: run pricing + production policies on the same test days and c
 
 Every entry faces the identical customers (same seeds), so differences in profit, revenue and
 waste come only from the prices and bake quantities each entry chooses. Profit is revenue plus
-leftover revenue (TGTG bags, or salvage when the scenario has no TGTG) minus bake cost; donated
-units earn nothing. Averaging over several seeds shows how much a result depends on luck.
+salvage revenue (leftovers valued at salvage_fraction of menu price; 0 when that fraction is 0)
+minus bake cost. Averaging over several seeds shows how much a result depends on luck.
+
+run_summary turns one simulated run into four tidy tables (purchases, sales by hour, inventory,
+daily totals); evaluate_policy reports the per-day means of the daily totals.
 """
 
 from __future__ import annotations
 
 from dataclasses import replace
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
 from bakery_sim.config import Scenario
+from bakery_sim.dataset import Dataset
 from bakery_sim.interfaces import NO_PURCHASE, PricingPolicy, ProductionPolicy
+from bakery_sim.pricing import current_menu_price
 from bakery_sim.simulator import simulate_test
 
-SUMMARY_METRICS = ["profit", "revenue", "tgtg_revenue", "donated_units", "sell_through"]
+DEFAULT_TEST_SEEDS = [1, 2, 3, 4, 5]
+
+SUMMARY_METRICS = ["profit", "revenue", "bake_cost", "salvage_revenue", "waste_units", "sell_through"]
 
 
 def unit_costs(scenario: Scenario) -> dict[str, float]:
@@ -31,23 +39,115 @@ def salvage_values(scenario: Scenario) -> dict[str, float]:
     return {product.product_id: scenario.salvage_fraction * product.base_price for product in scenario.products}
 
 
-def menu_prices(scenario: Scenario) -> dict[str, float]:
-    """Menu price of each product (used to value TGTG bags)."""
-    return {product.product_id: product.base_price for product in scenario.products}
-
-
 def scenario_variant(
-    scenario: Scenario, demand_scale: float = 1.0, bag_capacity: int | None = None, seed: int | None = None
+    scenario: Scenario, demand_scale: float = 1.0, day_old_value_share: float | None = None, seed: int | None = None
 ) -> Scenario:
-    """Copy of the scenario with scaled customer traffic, a different TGTG bag capacity and/or seed."""
+    """Copy of the scenario with scaled traffic, every customer type's day_old_value_share set, and/or a new seed."""
     changes: dict = {"daily_customers": {day: count * demand_scale for day, count in scenario.daily_customers.items()}}
-    if bag_capacity is not None:
-        if scenario.tgtg is None:
-            raise ValueError("bag_capacity was given but the scenario has no TGTG settings")
-        changes["tgtg"] = replace(scenario.tgtg, bag_capacity=bag_capacity)
+    if day_old_value_share is not None:
+        changes["customer_types"] = [
+            replace(customer_type, day_old_value_share=day_old_value_share) for customer_type in scenario.customer_types
+        ]
     if seed is not None:
         changes["seed"] = seed
     return scenario.with_overrides(**changes)
+
+
+def popular_items(register_history: Dataset, quantile: float = 0.75) -> list[str]:
+    """Items whose average daily fresh units sold are at or above the quantile across items, best seller first."""
+    fresh_stock = register_history.inventory[register_history.inventory["age"] == 0]
+    average_fresh_units = fresh_stock.groupby("product_id")["sold_units"].mean()
+    cutoff = average_fresh_units.quantile(quantile)
+    popular = average_fresh_units[average_fresh_units >= cutoff]
+    ordered = popular.reset_index().sort_values(["sold_units", "product_id"], ascending=[False, True])
+    return ordered["product_id"].tolist()
+
+
+def run_summary(dataset: Dataset, scenario: Scenario) -> dict[str, pd.DataFrame]:
+    """Four tables for one run: purchases, sales_by_hour, inventory (per day, item, age) and daily_totals."""
+    purchases = _purchases_table(dataset, scenario)
+    inventory = _inventory_table(dataset)
+    return {
+        "purchases": purchases,
+        "sales_by_hour": _sales_by_hour_table(purchases),
+        "inventory": inventory,
+        "daily_totals": _daily_totals_table(purchases, inventory, scenario),
+    }
+
+
+def save_run_summary(summary: dict[str, pd.DataFrame], directory: str | Path) -> None:
+    """Write one CSV per table (purchases.csv, sales_by_hour.csv, inventory.csv, daily_totals.csv)."""
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    for table_name, table in summary.items():
+        table.to_csv(directory / f"{table_name}.csv", index=False)
+
+
+def _purchases_table(dataset: Dataset, scenario: Scenario) -> pd.DataFrame:
+    """Every purchase with its day of week and ladder level (price paid / that day's menu price)."""
+    purchases = dataset.choices[dataset.choices["chosen_product_id"] != NO_PURCHASE]
+    purchases = purchases.rename(columns={"chosen_product_id": "product_id", "chosen_age": "age"})
+    menu_prices = [
+        current_menu_price(scenario=scenario, product_id=product_id, day_index=day_index)
+        for product_id, day_index in zip(purchases["product_id"], purchases["day_index"], strict=True)
+    ]
+    purchases = purchases.assign(level=(purchases["price_paid"] / menu_prices).round(2))
+    purchases = purchases.merge(dataset.days[["day_index", "day_of_week"]], on="day_index", how="left")
+    columns = ["day_index", "day_of_week", "hour", "product_id", "age", "price_paid", "level"]
+    return purchases[columns].reset_index(drop=True)
+
+
+def _sales_by_hour_table(purchases: pd.DataFrame) -> pd.DataFrame:
+    grouped = purchases.groupby(["day_index", "hour", "product_id", "age"], as_index=False)
+    sales = grouped.agg(units_sold=("price_paid", "size"), revenue=("price_paid", "sum"))
+    sales["average_price"] = sales["revenue"] / sales["units_sold"]
+    return sales
+
+
+def _inventory_table(dataset: Dataset) -> pd.DataFrame:
+    unit_columns = ["start_units", "baked_units", "sold_units", "carried_over_units", "wasted_units"]
+    inventory = dataset.inventory[["day_index", "product_id", "age", *unit_columns]].copy()
+    inventory["sell_through"] = _sell_through(
+        inventory["sold_units"], inventory["start_units"] + inventory["baked_units"]
+    )
+    return inventory
+
+
+def _daily_totals_table(purchases: pd.DataFrame, inventory: pd.DataFrame, scenario: Scenario) -> pd.DataFrame:
+    unit_cost = inventory["product_id"].map(unit_costs(scenario))
+    salvage_value = inventory["product_id"].map(salvage_values(scenario))
+    money = pd.DataFrame(
+        {
+            "day_index": inventory["day_index"],
+            "bake_cost": inventory["baked_units"] * unit_cost,
+            "salvage_revenue": inventory["wasted_units"] * salvage_value,
+        }
+    )
+    units = inventory.groupby("day_index")[["start_units", "baked_units", "sold_units", "wasted_units"]].sum()
+    totals = money.groupby("day_index")[["bake_cost", "salvage_revenue"]].sum()
+    totals["revenue"] = purchases.groupby("day_index")["price_paid"].sum()
+    totals["revenue"] = totals["revenue"].fillna(0.0)
+    totals["units_sold"] = units["sold_units"]
+    totals["units_baked"] = units["baked_units"]
+    totals["waste_units"] = units["wasted_units"]
+    totals["profit"] = totals["revenue"] + totals["salvage_revenue"] - totals["bake_cost"]
+    totals["sell_through"] = _sell_through(units["sold_units"], units["start_units"] + units["baked_units"])
+    column_order = [
+        "revenue",
+        "units_sold",
+        "units_baked",
+        "waste_units",
+        "bake_cost",
+        "salvage_revenue",
+        "profit",
+        "sell_through",
+    ]
+    return totals[column_order].reset_index()
+
+
+def _sell_through(units_sold: pd.Series, units_available: pd.Series) -> pd.Series:
+    """Units sold / units available, 0 where nothing was available."""
+    return (units_sold / units_available.where(units_available > 0)).fillna(0.0)
 
 
 def evaluate_policy(
@@ -55,24 +155,22 @@ def evaluate_policy(
 ) -> dict:
     """Per-day means on the test days; production_policy=None bakes the bakery's historical quantities."""
     test_run = simulate_test(scenario, pricing_policy, production_policy)
-    summary = test_run.daily_summary(
-        unit_costs(scenario), salvage_values(scenario), tgtg=scenario.tgtg, menu_prices=menu_prices(scenario)
-    )
-    day_count = test_run.days["day_index"].nunique()
-    purchases = test_run.choices[test_run.choices["chosen_product_id"] != NO_PURCHASE]
+    summary = run_summary(test_run, scenario)
+    daily_totals = summary["daily_totals"]
+    inventory = summary["inventory"]
+    units_available = inventory["start_units"].sum() + inventory["baked_units"].sum()
     return {
         "pricing": pricing_policy.name,
         "production": production_policy.name if production_policy is not None else "historical",
-        "profit": summary["profit"].sum() / day_count,
-        "revenue": summary["revenue"].sum() / day_count,
-        "bake_cost": summary["cost"].sum() / day_count,
-        "tgtg_revenue": summary["salvage_revenue"].sum() / day_count,  # salvage revenue when TGTG is off
-        "units_baked": summary["baked_units"].sum() / day_count,
-        "units_sold": summary["sold_units"].sum() / day_count,
-        "tgtg_units": summary["tgtg_units"].sum() / day_count,
-        "donated_units": summary["donated_units"].sum() / day_count,
-        "sell_through": summary["sold_units"].sum() / summary["baked_units"].sum(),
-        "average_price_paid": purchases["price_paid"].mean(),
+        "revenue": daily_totals["revenue"].mean(),
+        "bake_cost": daily_totals["bake_cost"].mean(),
+        "salvage_revenue": daily_totals["salvage_revenue"].mean(),
+        "profit": daily_totals["profit"].mean(),
+        "units_baked": daily_totals["units_baked"].mean(),
+        "units_sold": daily_totals["units_sold"].mean(),
+        "waste_units": daily_totals["waste_units"].mean(),
+        "sell_through": daily_totals["units_sold"].sum() / units_available,
+        "average_price_paid": summary["purchases"]["price_paid"].mean(),
     }
 
 
@@ -86,7 +184,7 @@ def compare_policies(
     """One row per entry: mean and std across seeds, plus paired profit gain over `baseline` if given."""
     if baseline is not None and baseline not in entries:
         raise ValueError(f"baseline {baseline!r} must be one of the entry names {list(entries)}")
-    seeds = seeds if seeds is not None else [scenario.seed]
+    seeds = seeds if seeds is not None else DEFAULT_TEST_SEEDS
     per_seed_rows = []
     for seed in seeds:
         seeded_scenario = scenario.with_overrides(seed=seed)

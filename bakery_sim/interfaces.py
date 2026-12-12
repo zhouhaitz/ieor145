@@ -11,7 +11,7 @@ Shared contracts between modules.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Protocol
 
 import numpy as np
@@ -44,13 +44,15 @@ class DayCustomers:
 
 @dataclass(frozen=True)
 class PricingContext:
-    """What a pricing policy may observe when setting prices for one open hour."""
+    """What a pricing policy may observe when setting prices (each open hour, or before each customer)."""
 
     scenario: Scenario
     day_index: int
     day_of_week: str
     hour: int
-    inventory: dict[OptionKey, int]  # units on the shelf at the start of the hour
+    inventory: dict[OptionKey, int]  # units on the shelf right now, by (product_id, age)
+    minute: int = 0  # minutes since opening (0 at the start of the day)
+    customers_served_today: int = 0  # customers who have already visited today
 
 
 @dataclass(frozen=True)
@@ -63,9 +65,10 @@ class PriceDecision:
 
 
 class PricingPolicy(Protocol):
-    """Sets the price of every (product_id, age) for one open hour."""
+    """Sets the price of every (product_id, age); hourly by default, before each customer if it opts in."""
 
     name: str
+    # optional class attribute: reprice_every_customer = True asks the simulator to call prices() before each customer
 
     def prices(self, context: PricingContext) -> dict[OptionKey, PriceDecision]: ...
 
@@ -78,6 +81,7 @@ class ProductionContext:
     day_index: int
     day_of_week: str
     available_product_ids: list[str]  # items on today's menu; anything else must bake 0
+    carried_over_stock: dict[OptionKey, int] = field(default_factory=dict)  # day-old units already on the shelf
 
 
 class ProductionPolicy(Protocol):
@@ -89,8 +93,8 @@ class ProductionPolicy(Protocol):
 
 
 TABLE_COLUMNS = {
-    "days": ["day_index", "date", "day_of_week", "split", "demand_multiplier", "tgtg_bags"],
-    "prices": ["day_index", "hour", "product_id", "age", "price", "price_level", "price_reason"],
+    "days": ["day_index", "date", "day_of_week", "split", "demand_multiplier"],
+    "prices": ["day_index", "hour", "minute", "product_id", "age", "price", "price_level", "price_reason"],
     "choices": [
         "day_index",
         "visit_id",
@@ -113,15 +117,14 @@ TABLE_COLUMNS = {
         "carried_over_units",
         "wasted_units",
         "sellout_minute",
-        "tgtg_units",
-        "donated_units",
     ],
 }
 
 # choices.options format: "croissant@0:5.00;sourdough@1:3.85" = every (product@age:price) on the
 # shelf at that pick. A walk-out/stop is chosen_product_id="none", chosen_age=-1, price_paid=0.0.
-# inventory.wasted_units = leftovers not carried over = tgtg_units (sold in TGTG bags) + donated_units.
-# days.tgtg_bags = TGTG bags sold that day (0 when the scenario has no TGTG).
+# inventory.wasted_units = leftovers that cannot carry over (valued by scenario.salvage_fraction).
+# prices.minute = minutes since opening of the decision (the hour's start for hourly policies); per-customer
+# policies log only options whose decision changed since the last logged one that day.
 # inventory.sellout_minute is NaN if that (product, age) never ran out that day.
 OPTION_SEPARATOR = ";"
 NO_PURCHASE = "none"

@@ -3,11 +3,13 @@ Day-by-day bakery simulation (Subagent B).
 
 For each day: day-old stock carries in (if enabled), scheduled batches are baked, each
 customer arrives in time order and picks items one at a time from what is on the shelf at
-the current hour's prices, and at closing leftovers are carried over (multi-day items, if
-enabled) or sold in Too Good To Go bags / donated (or salvaged if the scenario has no TGTG).
+the prices set before they arrived (once per hour, or before each customer for policies with
+reprice_every_customer = True), and at closing leftovers are carried over (multi-day items, if
+enabled) or wasted (valued by the scenario's salvage_fraction).
 Customers come from arrivals.draw_day_customers, so results depend on the policies only through
 prices and bake quantities. Without a production policy the scenario's bake schedule is used;
-with one, everything is baked at opening from the policy's quantities.
+with one, everything is baked at opening from the policy's quantities. simulate_test also runs a few
+warm-up days before the test days (then drops them) so the first test day starts with day-old stock.
 """
 
 from __future__ import annotations
@@ -21,7 +23,7 @@ import pandas as pd
 
 from bakery_sim import arrivals, choice
 from bakery_sim.config import Scenario
-from bakery_sim.dataset import Dataset
+from bakery_sim.dataset import TABLE_NAMES, Dataset
 from bakery_sim.interfaces import (
     NO_PURCHASE,
     OPTION_SEPARATOR,
@@ -37,6 +39,7 @@ from bakery_sim.interfaces import (
 from bakery_sim.pricing import HistoricalPricingPolicy, ladder_price
 
 UNLIMITED_STOCK = 10**9
+MINUTES_PER_HOUR = 60
 VISIT_ID_STRIDE = 100_000  # visit_id = day_index * stride + customer sequence within the day
 
 
@@ -98,33 +101,6 @@ def validate_bake_quantities(
     return validated
 
 
-def fill_tgtg_bags(scenario: Scenario, leftover_units: dict[OptionKey, int]) -> tuple[int, dict[OptionKey, int]]:
-    """Fill TGTG bags with leftovers, most valuable first; returns (full bags, units in full bags per option)."""
-    tgtg = scenario.tgtg
-    units_in_full_bags = dict.fromkeys(leftover_units, 0)
-    if tgtg is None or tgtg.bag_capacity <= 0:
-        return 0, units_in_full_bags
-    by_descending_menu_price = sorted(
-        leftover_units, key=lambda option: (-scenario.product(option[0]).base_price, option[0], option[1])
-    )
-    full_bags = 0
-    current_bag_units: dict[OptionKey, int] = {}
-    current_bag_value = 0.0
-    for option in by_descending_menu_price:
-        menu_price = scenario.product(option[0]).base_price
-        for _ in range(leftover_units[option]):
-            current_bag_units[option] = current_bag_units.get(option, 0) + 1
-            current_bag_value += menu_price
-            if current_bag_value >= tgtg.bag_retail_value:
-                full_bags += 1
-                for bagged_option, bagged_units in current_bag_units.items():
-                    units_in_full_bags[bagged_option] += bagged_units
-                current_bag_units, current_bag_value = {}, 0.0
-                if full_bags == tgtg.bag_capacity:
-                    return full_bags, units_in_full_bags
-    return full_bags, units_in_full_bags
-
-
 def format_options(available_options: list[OptionKey], prices: dict[OptionKey, float]) -> str:
     """Options string such as 'croissant@0:5.00;sourdough@1:3.85'."""
     return OPTION_SEPARATOR.join(
@@ -138,8 +114,13 @@ def check_decisions(
     day_index: int,
     inventory: dict[OptionKey, int],
     decisions: dict[OptionKey, PriceDecision],
+    validated_decisions: set[tuple[OptionKey, PriceDecision]] | None = None,
 ) -> None:
-    """Raise ValueError naming the policy and the fix if its prices are malformed, missing or off the ladder."""
+    """Raise ValueError naming the policy and the fix if its prices are malformed, missing or off the ladder.
+
+    validated_decisions remembers (option, decision) pairs already checked on this day, so repeats cost nothing.
+    """
+    validated_decisions = set() if validated_decisions is None else validated_decisions
     if not isinstance(decisions, dict):
         raise ValueError(
             f"Policy {policy.name!r}.prices must return a dict {{(product_id, age): PriceDecision}}, "
@@ -155,6 +136,8 @@ def check_decisions(
                 f"Policy {policy.name!r} returned {type(decision).__name__} for {option}; "
                 "build it with ladder_price(scenario, product_id, day_index, level)"
             )
+        if (option, decision) in validated_decisions:
+            continue
         if not any(math.isclose(decision.level, ladder_level) for ladder_level in scenario.price_ladder):
             raise ValueError(f"Policy {policy.name!r} used level {decision.level} for {option}, not on the ladder")
         expected_price = ladder_price(scenario, option[0], day_index, decision.level).price
@@ -163,6 +146,45 @@ def check_decisions(
                 f"Policy {policy.name!r} priced {option} at {decision.price} but level {decision.level} means "
                 f"{expected_price}; build decisions with ladder_price(...)"
             )
+        validated_decisions.add((option, decision))
+
+
+def price_row(day_index: int, hour: int, minute: int, option: OptionKey, decision: PriceDecision) -> tuple:
+    """One row of the prices table."""
+    return (day_index, hour, minute, *option, decision.price, decision.level, decision.reason)
+
+
+def request_prices(
+    scenario: Scenario,
+    policy: PricingPolicy,
+    day_index: int,
+    day_of_week: str,
+    hour: int,
+    minute: int,
+    customers_served_today: int,
+    inventory: dict[OptionKey, int],
+    validated_decisions: set[tuple[OptionKey, PriceDecision]],
+) -> dict[OptionKey, PriceDecision]:
+    """Ask the policy for prices given the shelf right now, and validate what it returns."""
+    context = PricingContext(
+        scenario=scenario,
+        day_index=day_index,
+        day_of_week=day_of_week,
+        hour=hour,
+        inventory=dict(inventory),
+        minute=minute,
+        customers_served_today=customers_served_today,
+    )
+    decisions = policy.prices(context)
+    check_decisions(
+        scenario=scenario,
+        policy=policy,
+        day_index=day_index,
+        inventory=inventory,
+        decisions=decisions,
+        validated_decisions=validated_decisions,
+    )
+    return decisions
 
 
 def serve_customer(
@@ -228,6 +250,11 @@ def simulate(
     first_date = date.fromisoformat(scenario.start_date)
     option_keys = scenario.option_keys()
     carryover: dict[OptionKey, int] = {}
+    reprices_every_customer = getattr(policy, "reprice_every_customer", False)
+    if not isinstance(reprices_every_customer, bool):
+        raise ValueError(
+            f"Policy {policy.name!r}: reprice_every_customer must be True or False, got {reprices_every_customer!r}"
+        )
 
     for day_index in day_indices:
         day_of_week = arrivals.day_of_week_for(scenario, day_index)
@@ -254,6 +281,7 @@ def simulate(
                 day_index=day_index,
                 day_of_week=day_of_week,
                 available_product_ids=list(menu_product_ids),
+                carried_over_stock={option: units for option, units in start_units.items() if units > 0},
             )
             bake_quantities = validate_bake_quantities(
                 scenario=scenario,
@@ -273,24 +301,49 @@ def simulate(
         for customer_sequence, customer in enumerate(day_customers.customers):
             customers_by_hour[customer.hour].append((customer_sequence, customer))
 
+        customers_served_today = 0
+        last_logged_decisions: dict[OptionKey, PriceDecision] = {}
+        validated_decisions: set[tuple[OptionKey, PriceDecision]] = set()
+
         for hour in scenario.open_hours:
+            hour_start_minute = (hour - scenario.open_hour) * MINUTES_PER_HOUR
             if not unlimited_inventory:
                 for product_id, units in planned_batches.get(hour, {}).items():
                     inventory[(product_id, 0)] += units
-            context = PricingContext(
-                scenario=scenario,
-                day_index=day_index,
-                day_of_week=day_of_week,
-                hour=hour,
-                inventory=dict(inventory),
-            )
-            decisions = policy.prices(context)
-            check_decisions(
-                scenario=scenario, policy=policy, day_index=day_index, inventory=inventory, decisions=decisions
-            )
-            for (product_id, age), decision in decisions.items():
-                price_rows.append((day_index, hour, product_id, age, decision.price, decision.level, decision.reason))
+            hourly_decisions = None
+            if not reprices_every_customer:
+                hourly_decisions = request_prices(
+                    scenario=scenario,
+                    policy=policy,
+                    day_index=day_index,
+                    day_of_week=day_of_week,
+                    hour=hour,
+                    minute=hour_start_minute,
+                    customers_served_today=customers_served_today,
+                    inventory=inventory,
+                    validated_decisions=validated_decisions,
+                )
+                for option, decision in hourly_decisions.items():
+                    price_rows.append(price_row(day_index, hour, hour_start_minute, option, decision))
             for customer_sequence, customer in customers_by_hour[hour]:
+                decisions = hourly_decisions
+                if reprices_every_customer:
+                    customer_minute = math.floor(customer.arrival_minute)
+                    decisions = request_prices(
+                        scenario=scenario,
+                        policy=policy,
+                        day_index=day_index,
+                        day_of_week=day_of_week,
+                        hour=hour,
+                        minute=customer_minute,
+                        customers_served_today=customers_served_today,
+                        inventory=inventory,
+                        validated_decisions=validated_decisions,
+                    )
+                    for option, decision in decisions.items():
+                        if last_logged_decisions.get(option) != decision:
+                            last_logged_decisions[option] = decision
+                            price_rows.append(price_row(day_index, hour, customer_minute, option, decision))
                 serve_customer(
                     scenario=scenario,
                     customer=customer,
@@ -303,6 +356,7 @@ def simulate(
                     choice_rows=choice_rows,
                     unlimited_inventory=unlimited_inventory,
                 )
+                customers_served_today += 1
 
         carryover = {}
         leftover_units = {option: 0 if unlimited_inventory else inventory[option] for option in option_keys}
@@ -314,8 +368,7 @@ def simulate(
             if carried_units[option] > 0:
                 carryover[option] = carried_units[option]
         not_carried_units = {option: leftover_units[option] - carried_units[option] for option in option_keys}
-        tgtg_bags, tgtg_units = fill_tgtg_bags(scenario, not_carried_units)
-        day_rows.append((day_index, day_date, day_of_week, split, day_customers.demand_multiplier, tgtg_bags))
+        day_rows.append((day_index, day_date, day_of_week, split, day_customers.demand_multiplier))
         for option in option_keys:
             product_id, age = option
             inventory_rows.append(
@@ -329,8 +382,6 @@ def simulate(
                     carried_units[option],
                     not_carried_units[option],
                     sellout_minutes.get(option, float("nan")),
-                    tgtg_units[option],
-                    not_carried_units[option] - tgtg_units[option],
                 )
             )
 
@@ -341,6 +392,15 @@ def simulate(
         choices=pd.DataFrame(choice_rows, columns=TABLE_COLUMNS["choices"]),
         inventory=pd.DataFrame(inventory_rows, columns=TABLE_COLUMNS["inventory"]),
     )
+
+
+def keep_days_from(dataset: Dataset, first_day_index: int) -> Dataset:
+    """The dataset without the days before first_day_index, in all four tables."""
+    tables = {}
+    for table_name in TABLE_NAMES:
+        table = getattr(dataset, table_name)
+        tables[table_name] = table[table["day_index"] >= first_day_index].reset_index(drop=True)
+    return Dataset(scenario_id=dataset.scenario_id, **tables)
 
 
 def simulate_history(scenario: Scenario) -> Dataset:
@@ -354,13 +414,18 @@ def simulate_history(scenario: Scenario) -> Dataset:
 
 
 def simulate_test(
-    scenario: Scenario, policy: PricingPolicy, production_policy: ProductionPolicy | None = None
+    scenario: Scenario,
+    policy: PricingPolicy,
+    production_policy: ProductionPolicy | None = None,
+    warm_up_days: int = 2,
 ) -> Dataset:
-    """Test days (n_history_days..n_days-1) under the given policies, split='test'."""
-    return simulate(
+    """Test days under the given policies; warm-up days just before them run too, so day-old stock is realistic."""
+    first_test_day = scenario.n_history_days
+    full_run = simulate(
         scenario=scenario,
         policy=policy,
-        day_indices=list(range(scenario.n_history_days, scenario.n_days)),
+        day_indices=list(range(first_test_day - warm_up_days, scenario.n_days)),
         split="test",
         production_policy=production_policy,
     )
+    return keep_days_from(full_run, first_day_index=first_test_day)

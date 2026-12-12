@@ -28,6 +28,7 @@ def test_notebook_runs_without_errors():
 
 
 def test_experiments_notebook_runs_and_compares_every_entry():
+    """Executes the whole notebook from the repo root (a few minutes)."""
     notebook = execute_notebook(EXPERIMENTS_PATH)
     displayed_text = "".join(
         str(output.get("data", {}).get("text/plain", ""))
@@ -36,14 +37,15 @@ def test_experiments_notebook_runs_and_compares_every_entry():
         for output in cell.outputs
     )
     entry_names = [
-        "fixed + historical bake",
-        "historical pricing + historical bake",
-        "estimated MNL + historical bake",
-        "fixed + newsvendor",
-        "estimated MNL + newsvendor",
-        "my pricing + my production",
+        "M1 static",
+        "3pm-close 50% off",
+        "happy hour 20% off",
+        "day-old 10% x age",
+        "per-customer DP stub",
     ]
-    assert all(entry_name in displayed_text for entry_name in entry_names)
+    missing_entry_names = [entry_name for entry_name in entry_names if entry_name not in displayed_text]
+    assert not missing_entry_names, f"not in the comparison table: {missing_entry_names}"
+    assert "profit_gain_vs_baseline" in displayed_text
 
 
 @pytest.mark.parametrize("notebook_path", [NOTEBOOK_PATH, EXPERIMENTS_PATH])

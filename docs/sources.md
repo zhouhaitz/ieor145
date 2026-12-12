@@ -18,11 +18,12 @@ Rule: only CALIBRATED inputs are ever tuned, and only by changing inputs and rer
 | Relative daily volume | Fri +7%, Sat +19%, Sun +1% vs. mid-week | SOURCED | Same Popular Times data (bars share one scale per bakery) |
 | Customers per mid-week day | 300 | ASSUMPTION | Average successful neighborhood bakery; varied |
 | Day-to-day variability (cv) | 0.15 | ASSUMPTION | Varied in experiment Q2 |
-| Salvage value | 1/3 of price | SOURCED | Too Good To Go bags ≈ 1/3 of retail ([Axios](https://www.axios.com/2025/11/12/whole-foods-too-good-to-go-surprise-bags)); Acme Berkeley lists $18 value for $5.99 ([TGTG](https://www.toogoodtogo.com/en-us/find/berkeley/acmebread-berkeley/bakedgoods/1489908)) |
+| Salvage value (4-item baseline only; Acme earns $0) | 1/3 of price | SOURCED | Discount surprise-bag apps sell leftovers at about 1/3 of retail (Axios, 2025-11-12). The Acme scenario earns nothing for waste; the resale bag channel was removed |
 | Day-old value share (share of value an item keeps on day 2) | commuter 0.50, regular 0.65, bargain 0.80 | ASSUMPTION | Applies to any item sold day-old (only sourdough today); to be replaced by survey answers; varied in experiment Q5 |
 | Customer-type hourly shapes | see config | ASSUMPTION | Commuter early, regular midday, bargain late; type shares are then CALIBRATED so the total matches Popular Times |
 | Willingness to pay, spread, basket sizes | see config | CALIBRATED | Start from `configs/baseline_inputs.json`; scales tuned so report-card metrics land in the bands below; ties go to scales nearest 1 (log: `docs/calibration_log.csv`) |
-| Past pricing practice | menu price; 30% off last hour; Tue/Wed cookie promo; deal of the day on 40% of days; +5% menu increase on day 30 | ASSUMPTION | Common bakery practices; the varied prices are what make price sensitivity estimable (Lecture 16 on confounders) |
+| Past pricing: day-old | Day-old items at 50% of price | SOURCED | Same sources as above ([Star Tribune](https://www.startribune.com/bargain-bakeries-rise-again/19280494), [Baker's Journal](https://www.bakersjournal.com/the-final-proof-november-2015-6388/)) |
+| Past pricing: other | End of day last hour at 70%; no weekday promo; no menu increase; a deal on 5 items for 2 hours on 40% of days at 90/80/70/60/50% | ASSUMPTION | Plausible practice; no data on the real bakery's deals |
 
 ## Report-card targets (what calibration aims for)
 | Metric | Band | Status | Source / reasoning |
@@ -32,9 +33,11 @@ Rule: only CALIBRATED inputs are ever tuned, and only by changing inputs and rer
 | Items per purchase | 1.2–2.2 | SOURCED | Café/bakery visits: 1–2 items ([DojoBusiness](https://dojobusiness.com/blogs/news/coffee-shop-average-ticket)); bakeries skew higher (loaf + pastry) |
 | Average ticket (baked goods only, no drinks) | $5–$14 | SOURCED | Coffee-shop ticket $7.81–$12 incl. drinks ([DojoBusiness](https://dojobusiness.com/blogs/news/coffee-shop-average-ticket)) |
 | Purchase rate (walk-ins who buy) | 60–90% | ASSUMPTION | No public source found; varied |
-| Leftover share of baked units | 5–20% | ASSUMPTION | "Typical bakery with leftovers"; TGTG participation implies regular surplus |
+| Leftover share of baked units | 5–20% | ASSUMPTION | "Typical bakery with leftovers"; a bakery that bakes for the full day always has some surplus |
 | Busiest-hour customers | ≤ 60 | ASSUMPTION | About one customer per minute at a single register |
 | Largest item revenue share | ≤ 50% | ASSUMPTION | Balanced four-item menu |
+
+The Too Good To Go resale bags that earlier versions had were removed from the simulator; waste now earns $0.
 
 ## Context (not an input)
 Net profit margins for food businesses run about 3–5% (range 0–15%) ([Toast](https://pos.toasttab.com/blog/on-the-line/7-critical-restaurant-benchmarks)). Our profit metric counts ingredient cost only (no labor or rent), so it is a contribution margin, much higher than net margin.
@@ -48,21 +51,20 @@ Built from `docs/data/acme_products_enriched.csv` (101 rows; 41 used) and `confi
 | Base price | `Reference_Price_USD` to the cent ($1.55–$12.70) | SOURCED | Price channel of the 41 used rows: 36 Ferry Building online (another location, so a proxy), 3 Berkeley signs (the challahs, date unverified), 2 Neon delivery (whole wheat loaf, sweet baguette; delivery proxy) |
 | Weekday availability | Days whose `Catalog_*` column is 1 | SOURCED | Explicit catalog schedule in the CSV; 3 items (the challahs) are Fri–Sun only, 38 are every day |
 | Unit cost | 30% of base price | ASSUMPTION | Common bakery food-cost target ([Toast](https://pos.toasttab.com/blog/on-the-line/bakery-menu-pricing)) |
-| Shelf life | 1 day for every item | ASSUMPTION | No next-day sales: leftovers go to Too Good To Go bags, then donation; the CSV perishability columns are intentionally unused |
-| Item appeal | 1.0 for every item | ASSUMPTION | Neutral; calibration or later experiments may vary it |
+| Shelf life | `Perishability_Days` from the CSV (27 items 1 day, 13 items 2 days, Hella Wet Seeded Levain 3 days) | SOURCED | The enriched CSV's perishability columns |
+| Item popularity | Per-item appeal from `draw_appeals`: seeded N(0,1) draws (seed 145) scaled so the 90th-percentile item has 3.5 times the choice weight of the 10th-percentile item at menu price | ASSUMPTION | Seeded synthetic heterogeneity; no sales data by item. Ratio, seed, value scale (0.65) and spread fraction (0.2) are `build-acme` flags and recorded in the config `_comment` |
 | Customer types | One type, "walk-in", all shares 1.0 | ASSUMPTION | No data on segments; the old commuter/regular/bargain split was itself an assumption |
-| Willingness-to-pay multiplier | 1.0 for every item | CALIBRATED | Calibration scales it so report-card metrics land in band |
-| WTP spread fraction | 0.25 of price | CALIBRATED | Starting guess, tuned by calibration (`wtp_spread` is ignored when the fraction is set) |
-| Day-old value share | 1.0 (unused) | ASSUMPTION | No day-old sales, so it has no effect |
+| Willingness-to-pay multiplier (value scale) | 0.65 for every item | CALIBRATED | Calibration scales it so report-card metrics land in band (log: `docs/acme_calibration_log.csv`) |
+| WTP spread fraction | 0.20 of price | CALIBRATED | Starting guess 0.25, tuned by calibration (`wtp_spread` is ignored when the fraction is set) |
+| Day-old value share | 0.65 for the walk-in type | ASSUMPTION | Bakeries commonly sell day-old goods at about 50% off ([Star Tribune](https://www.startribune.com/bargain-bakeries-rise-again/19280494), [Baker's Journal](https://www.bakersjournal.com/the-final-proof-november-2015-6388/)); customers value a day-old item above its sale price |
+| Price grid | 1.0, 0.9, ..., 0.1 of base price | ASSUMPTION | Ten steps of 10%, fine enough to represent every historical and optimized discount |
 | Planned basket size | 1 + Poisson(1.1), mean 2.1 items | SOURCED | Real bakery transaction log: 6,614 transactions over 161 days, about 2.1 items per transaction including drinks, Sundays about 2.6 ([analysis](https://tastycanofmalk.github.io/projects/bakerySales.html), Kaggle "transactions from a bakery") |
 | Items-per-purchase band | 1.5–2.6 (replaces 1.2–2.2) | SOURCED | Same transaction log: about 2.1 on weekdays, 2.6 on Sundays |
 | Largest-item revenue share target | removed | ASSUMPTION | Not meaningful with 41 items |
 | Hourly shapes | Mon–Fri mean and Sat/Sun mean of `observed_hourly_shape`, normalized | SOURCED | Google Popular Times (see above) |
 | Bake schedule | One batch per item at opening, share 1.0 | ASSUMPTION | Simplest policy; no mid-day bakes |
 | Bake quantities | 20 per available item, 0 otherwise | CALIBRATED | Placeholder; calibration replaces it |
-| Carryover | Off | ASSUMPTION | Consistent with one-day shelf life |
-| Too Good To Go | Bag retail value $18.00, bag price $5.99 | SOURCED | Acme Berkeley's listing ([TGTG](https://www.toogoodtogo.com/en-us/find/berkeley/acmebread-berkeley/bakedgoods/1489908)) |
-| Too Good To Go | Fee 34% of bag price (Acme nets about $3.95 of $5.99) | SOURCED | About $1.70 reservation fee on a $5 bag, net about $3.30 to the merchant (NJ Legislature, 2025, p. 20, as cited in the team project doc); $89 annual fee ignored (about $0.24 a day) |
-| Too Good To Go | Capacity 8 bags per day | ASSUMPTION | Not published; varied |
-| Past pricing practice | Copied from baseline; promo item is the plain croissant | ASSUMPTION | Same practices as baseline |
-| Seed, dates, hours, daily customers, day-to-day variability, price ladder, salvage fraction, supply ratio | Copied from baseline | see baseline rows | Unchanged |
+| Carryover | On | ASSUMPTION | Items with a shelf life above one day are sold the next day at a discount; unsold items past shelf life are wasted and earn nothing (salvage 0) |
+| Past pricing: day-old | Day-old items at 50% of price | SOURCED | Same sources as above ([Star Tribune](https://www.startribune.com/bargain-bakeries-rise-again/19280494), [Baker's Journal](https://www.bakersjournal.com/the-final-proof-november-2015-6388/)) |
+| Past pricing: other | End of day last hour at 70%; no weekday promo; no menu increase; a deal on 5 items for 2 hours on 40% of days at 90/80/70/60/50% | ASSUMPTION | Plausible practice; no data on the real bakery's deals |
+| Seed, dates, hours, daily customers, day-to-day variability, supply ratio | Copied from baseline | see baseline rows | Unchanged |

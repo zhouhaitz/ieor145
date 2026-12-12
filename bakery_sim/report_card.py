@@ -38,7 +38,6 @@ METRICS = [
 ]
 
 ELASTICITY_DAYS = 28  # days simulated per price level when measuring price elasticity
-ELASTICITY_CUT_LEVEL = 0.85  # one ladder step below menu price
 
 
 def _visits_with_day_of_week(dataset: Dataset) -> pd.DataFrame:
@@ -87,12 +86,18 @@ def expected_hourly_shape_error(scenario: Scenario) -> float:
     return largest_gap
 
 
+def elasticity_cut_level(scenario: Scenario) -> float:
+    """The first price-ladder level below menu price (0.85 on the 15% ladder, 0.9 on the 10% ladder)."""
+    return max(level for level in scenario.price_ladder if level < 1.0)
+
+
 def price_elasticity(scenario: Scenario, n_days: int = ELASTICITY_DAYS) -> float:
     """Arc elasticity of total fresh units sold when every fresh price drops one ladder step (absolute value)."""
     from bakery_sim.simulator import simulate  # local import: simulator imports nothing from this module
 
+    cut_level = elasticity_cut_level(scenario)
     units_sold = {}
-    for level in (1.0, ELASTICITY_CUT_LEVEL):
+    for level in (1.0, cut_level):
         dataset = simulate(
             scenario=scenario,
             policy=FixedPricePolicy(fresh_level=level),
@@ -101,10 +106,8 @@ def price_elasticity(scenario: Scenario, n_days: int = ELASTICITY_DAYS) -> float
             unlimited_inventory=True,
         )
         units_sold[level] = dataset.inventory.loc[dataset.inventory["age"] == 0, "sold_units"].sum()
-    quantity_change = (units_sold[ELASTICITY_CUT_LEVEL] - units_sold[1.0]) / (
-        (units_sold[ELASTICITY_CUT_LEVEL] + units_sold[1.0]) / 2
-    )
-    price_change = (ELASTICITY_CUT_LEVEL - 1.0) / ((ELASTICITY_CUT_LEVEL + 1.0) / 2)
+    quantity_change = (units_sold[cut_level] - units_sold[1.0]) / ((units_sold[cut_level] + units_sold[1.0]) / 2)
+    price_change = (cut_level - 1.0) / ((cut_level + 1.0) / 2)
     return float(abs(quantity_change / price_change))
 
 

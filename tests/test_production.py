@@ -1,17 +1,18 @@
-"""Stage 1 production policies, weekday menus and Too Good To Go bags."""
+"""Stage 1 production policies, weekday menus and leftover accounting (no Too Good To Go)."""
 
-from dataclasses import replace
+import inspect
+import json
+from dataclasses import fields, replace
+from pathlib import Path
 
 import pytest
 
-from bakery_sim.config import TgtgSettings, validate_scenario
-from bakery_sim.dataset import Dataset
-from bakery_sim.evaluate import menu_prices, salvage_values, unit_costs
+from bakery_sim import config, dataset, interfaces, simulator
+from bakery_sim.config import Scenario, validate_scenario
+from bakery_sim.evaluate import salvage_values, unit_costs
 from bakery_sim.example_policies import HistoricalProduction
 from bakery_sim.pricing import FixedPricePolicy
-from bakery_sim.simulator import fill_tgtg_bags, simulate, simulate_test
-
-BAG_SETTINGS = TgtgSettings(bag_capacity=3, bag_retail_value=12.0, bag_price=4.0)
+from bakery_sim.simulator import simulate, simulate_test
 
 
 class FixedQuantityProduction:
@@ -23,11 +24,6 @@ class FixedQuantityProduction:
 
     def bake_quantities(self, context) -> dict:
         return dict(self.quantities)
-
-
-@pytest.fixture
-def tgtg_scenario(small_scenario):
-    return small_scenario.with_overrides(tgtg=BAG_SETTINGS, carryover_enabled=False)
 
 
 def overbake(scenario, factor=3) -> FixedQuantityProduction:
@@ -106,71 +102,29 @@ def test_off_menu_items_never_appear_as_options(small_scenario):
             assert not off_menu_options.str.contains("cookie").any()
 
 
-def test_fill_tgtg_bags_fills_most_valuable_first_and_donates_partial_bag(small_scenario):
-    scenario = small_scenario.with_overrides(tgtg=TgtgSettings(bag_capacity=5, bag_retail_value=12.0, bag_price=4.0))
-    leftovers = {("croissant", 0): 1, ("cookie", 0): 1, ("sourdough", 0): 2, ("baguette", 0): 1}
-    bags, units_in_full_bags = fill_tgtg_bags(scenario, leftovers)
-    # sourdough 7.0 + sourdough 7.0 = 14 >= 12 -> bag 1; baguette 4.5 + croissant 5.0 + cookie 3.5 = 13 -> bag 2
-    assert bags == 2
-    assert units_in_full_bags == {("croissant", 0): 1, ("cookie", 0): 1, ("sourdough", 0): 2, ("baguette", 0): 1}
-    partial_bags, partial_units = fill_tgtg_bags(scenario, {("croissant", 0): 2, ("cookie", 0): 1})
-    # 5.0 + 5.0 + 3.5 = 13.5 >= 12 is one bag; a lone leftover cookie would be a partial bag
-    assert partial_bags == 1
-    bags_with_extra, units_with_extra = fill_tgtg_bags(scenario, {("croissant", 0): 2, ("cookie", 0): 2})
-    assert bags_with_extra == 1
-    assert units_with_extra[("cookie", 0)] == 1  # the second cookie sits in a partly filled bag
-    assert sum(units_with_extra.values()) == 3 and sum(partial_units.values()) == 3
+def test_tgtg_is_removed_everywhere():
+    assert not hasattr(config, "TgtgSettings")
+    assert not hasattr(simulator, "fill_tgtg_bags")
+    assert "tgtg" not in {field.name for field in fields(Scenario)}
+    assert "tgtg_bags" not in interfaces.TABLE_COLUMNS["days"]
+    assert not {"tgtg_units", "donated_units"} & set(interfaces.TABLE_COLUMNS["inventory"])
+    daily_summary_arguments = list(inspect.signature(dataset.Dataset.daily_summary).parameters)
+    assert daily_summary_arguments == ["self", "unit_costs", "salvage_values"]
 
 
-def test_tgtg_accounting_in_a_simulation(tgtg_scenario):
-    run = simulate_test(tgtg_scenario, FixedPricePolicy(), overbake(tgtg_scenario))
-    inventory = run.inventory
-    assert (run.days["tgtg_bags"] <= BAG_SETTINGS.bag_capacity).all()
-    assert run.days["tgtg_bags"].sum() > 0
-    assert (inventory["tgtg_units"] + inventory["donated_units"] == inventory["wasted_units"]).all()
-    assert (inventory["donated_units"] >= 0).all()
-    summary = run.daily_summary(
-        unit_costs(tgtg_scenario),
-        salvage_values(tgtg_scenario),
-        tgtg=BAG_SETTINGS,
-        menu_prices=menu_prices(tgtg_scenario),
-    )
-    bag_revenue_by_day = summary.groupby("day_index")["salvage_revenue"].sum()
-    expected = run.days.set_index("day_index")["tgtg_bags"] * BAG_SETTINGS.bag_price
-    assert bag_revenue_by_day.to_dict() == pytest.approx(expected.to_dict())
+@pytest.mark.parametrize("config_name", ["acme.json", "acme_inputs.json"])
+def test_config_files_have_no_tgtg_key(config_name):
+    config_path = Path(__file__).resolve().parents[1] / "configs" / config_name
+    assert "tgtg" not in json.loads(config_path.read_text())
 
 
-def test_units_in_full_bags_cover_the_bag_value(tgtg_scenario):
-    run = simulate_test(tgtg_scenario, FixedPricePolicy(), overbake(tgtg_scenario))
-    prices = menu_prices(tgtg_scenario)
-    inventory = run.inventory.assign(menu_value=lambda table: table["tgtg_units"] * table["product_id"].map(prices))
-    value_by_day = inventory.groupby("day_index")["menu_value"].sum()
-    bags_by_day = run.days.set_index("day_index")["tgtg_bags"]
-    assert (value_by_day >= bags_by_day * BAG_SETTINGS.bag_retail_value - 1e-9).all()
-
-
-def test_zero_bag_capacity_donates_everything(tgtg_scenario):
-    scenario = tgtg_scenario.with_overrides(tgtg=TgtgSettings(bag_capacity=0, bag_retail_value=12.0, bag_price=4.0))
-    run = simulate_test(scenario, FixedPricePolicy(), overbake(scenario))
-    assert run.days["tgtg_bags"].sum() == 0
-    assert run.inventory["tgtg_units"].sum() == 0
-    assert (run.inventory["donated_units"] == run.inventory["wasted_units"]).all()
-    assert run.inventory["wasted_units"].sum() > 0
-
-
-def test_without_tgtg_everything_is_donated_and_salvage_formula_is_used(small_scenario):
+def test_leftovers_are_wasted_and_valued_by_salvage_fraction(small_scenario):
     run = simulate_test(small_scenario, FixedPricePolicy(), overbake(small_scenario))
-    assert run.days["tgtg_bags"].sum() == 0
-    assert (run.inventory["donated_units"] == run.inventory["wasted_units"]).all()
+    assert run.inventory["wasted_units"].sum() > 0
     summary = run.daily_summary(unit_costs(small_scenario), salvage_values(small_scenario))
     expected = (summary["wasted_units"] * summary["product_id"].map(salvage_values(small_scenario))).sum()
     assert summary["salvage_revenue"].sum() == pytest.approx(expected)
-
-
-def test_daily_summary_requires_menu_prices_for_tgtg(tgtg_scenario):
-    run: Dataset = simulate_test(tgtg_scenario, FixedPricePolicy(), overbake(tgtg_scenario))
-    with pytest.raises(ValueError, match="menu_prices"):
-        run.daily_summary(unit_costs(tgtg_scenario), salvage_values(tgtg_scenario), tgtg=BAG_SETTINGS)
+    assert "tgtg_units" not in summary.columns and "donated_units" not in summary.columns
 
 
 class RawFloatPricing:
@@ -215,18 +169,3 @@ def test_malformed_prices_name_the_fix(small_scenario, policy, message):
 def test_bake_quantities_must_be_a_dict(small_scenario):
     with pytest.raises(ValueError, match="must return a dict"):
         simulate_test(small_scenario, FixedPricePolicy(), ListProduction())
-
-
-def test_tgtg_fee_reduces_bakery_revenue_per_bag(tgtg_scenario):
-    with_fee = tgtg_scenario.with_overrides(tgtg=replace(BAG_SETTINGS, bag_fee_share=0.25))
-    run = simulate_test(with_fee, FixedPricePolicy(), overbake(with_fee))
-    summary = run.daily_summary(
-        unit_costs(with_fee), salvage_values(with_fee), tgtg=with_fee.tgtg, menu_prices=menu_prices(with_fee)
-    )
-    expected = run.days.set_index("day_index")["tgtg_bags"] * BAG_SETTINGS.bag_price * 0.75
-    assert summary.groupby("day_index")["salvage_revenue"].sum().round(6).equals(expected.round(6))
-
-
-def test_tgtg_fee_share_must_be_below_one(tgtg_scenario):
-    with pytest.raises(ValueError, match="bag_fee_share"):
-        validate_scenario(tgtg_scenario.with_overrides(tgtg=replace(BAG_SETTINGS, bag_fee_share=1.0)))

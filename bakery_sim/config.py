@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import asdict, dataclass, field, replace
+from functools import cached_property
 from pathlib import Path
 
 DAYS_OF_WEEK = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
@@ -55,21 +56,6 @@ class BakeBatch:
 
 
 @dataclass(frozen=True)
-class TgtgSettings:
-    """Too Good To Go: at close, leftovers fill bags worth `bag_retail_value`, sold at `bag_price`; TGTG keeps a fee."""
-
-    bag_capacity: int  # bags sold per day at most (all of them sell)
-    bag_retail_value: float  # menu value of the items in one bag, dollars
-    bag_price: float  # what the customer pays per bag, dollars
-    bag_fee_share: float = 0.0  # share of bag_price kept by TGTG; the bakery receives bag_price * (1 - fee share)
-
-    @property
-    def net_bag_revenue(self) -> float:
-        """Dollars the bakery keeps per bag sold."""
-        return self.bag_price * (1 - self.bag_fee_share)
-
-
-@dataclass(frozen=True)
 class HistoricalPricing:
     """The bakery's past pricing practice, used only to generate the history log."""
 
@@ -85,6 +71,7 @@ class HistoricalPricing:
     daily_deal_probability: float = 0.0  # chance a day has a "deal of the day" on one random fresh item
     daily_deal_levels: list[float] = field(default_factory=list)  # ladder levels a deal can use
     daily_deal_hours: int = 2  # consecutive hours a deal lasts (never in the end-of-day hours)
+    daily_deal_item_count: int = 1  # distinct fresh items discounted on a deal day
 
 
 @dataclass(frozen=True)
@@ -112,7 +99,6 @@ class Scenario:
     carryover_enabled: bool  # sell leftover multi-day items as day-old tomorrow
     historical_pricing: HistoricalPricing
     targets: dict[str, list[float]] = field(default_factory=dict)  # report-card metric -> [low, high]
-    tgtg: TgtgSettings | None = None  # None = leftovers use salvage_fraction instead of TGTG bags
 
     @property
     def open_hours(self) -> list[int]:
@@ -122,8 +108,13 @@ class Scenario:
     def n_days(self) -> int:
         return self.n_history_days + self.n_test_days
 
+    @cached_property
+    def _products_by_id(self) -> dict[str, Product]:
+        return {product.product_id: product for product in self.products}
+
     def product(self, product_id: str) -> Product:
-        return next(product for product in self.products if product.product_id == product_id)
+        """Look up a product by id; raises KeyError if the id is unknown."""
+        return self._products_by_id[product_id]
 
     def customer_type(self, type_id: str) -> CustomerType:
         return next(customer_type for customer_type in self.customer_types if customer_type.type_id == type_id)
@@ -179,15 +170,6 @@ def validate_scenario(scenario: Scenario) -> None:
                 product.product_id, 0
             ):
                 problems.append(f"bake_quantities[{day_of_week}][{product.product_id}] must be 0 (not on the menu)")
-    if scenario.tgtg is not None and (
-        scenario.tgtg.bag_capacity < 0
-        or scenario.tgtg.bag_retail_value <= 0
-        or scenario.tgtg.bag_price < 0
-        or not 0 <= scenario.tgtg.bag_fee_share < 1
-    ):
-        problems.append(
-            "tgtg: bag_capacity >= 0, bag_retail_value > 0, bag_price >= 0, 0 <= bag_fee_share < 1 required"
-        )
     for product_id in product_ids:
         shares = [batch.share for batch in scenario.bake_schedule if batch.product_id == product_id]
         if abs(sum(shares) - 1) > 1e-6:
@@ -210,8 +192,6 @@ def scenario_from_dict(raw: dict) -> Scenario:
     raw["customer_types"] = [CustomerType(**customer_type) for customer_type in raw["customer_types"]]
     raw["bake_schedule"] = [BakeBatch(**batch) for batch in raw["bake_schedule"]]
     raw["historical_pricing"] = HistoricalPricing(**raw["historical_pricing"])
-    if raw.get("tgtg") is not None:
-        raw["tgtg"] = TgtgSettings(**raw["tgtg"])
     raw.pop("_comment", None)
     return Scenario(**raw)
 

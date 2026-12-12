@@ -48,3 +48,28 @@ def single_type_scenario(baseline_scenario: Scenario) -> Scenario:
         n_history_days=14,
         n_test_days=0,
     )
+
+
+def build_price_aware_scenario(baseline: Scenario) -> Scenario:
+    """One customer type with a spread fraction, varied appeals, sourdough sold day-old (carryover on)."""
+    appeals = {"croissant": 1.0, "cookie": 1.3, "sourdough": 0.8, "baguette": 1.1}
+    products = [dataclasses.replace(product, appeal=appeals[product.product_id]) for product in baseline.products]
+    customer_type = dataclasses.replace(
+        baseline.customer_types[1],
+        type_id="everyone",
+        wtp_multiplier={product.product_id: 1.1 for product in products},
+        wtp_spread_fraction=0.25,
+    )
+    return baseline.with_overrides(
+        products=products,
+        customer_types=[customer_type],
+        type_share={day: {"everyone": 1.0} for day in DAYS_OF_WEEK},
+        carryover_enabled=True,
+        n_history_days=40,
+        n_test_days=0,
+    )
+
+
+@pytest.fixture
+def price_aware_scenario(baseline_scenario: Scenario) -> Scenario:
+    return build_price_aware_scenario(baseline_scenario)
