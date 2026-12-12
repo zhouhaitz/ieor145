@@ -55,21 +55,6 @@ class BakeBatch:
 
 
 @dataclass(frozen=True)
-class TgtgSettings:
-    """Too Good To Go: at close, leftovers fill bags worth `bag_retail_value`, sold at `bag_price`; TGTG keeps a fee."""
-
-    bag_capacity: int  # bags sold per day at most (all of them sell)
-    bag_retail_value: float  # menu value of the items in one bag, dollars
-    bag_price: float  # what the customer pays per bag, dollars
-    bag_fee_share: float = 0.0  # share of bag_price kept by TGTG; the bakery receives bag_price * (1 - fee share)
-
-    @property
-    def net_bag_revenue(self) -> float:
-        """Dollars the bakery keeps per bag sold."""
-        return self.bag_price * (1 - self.bag_fee_share)
-
-
-@dataclass(frozen=True)
 class HistoricalPricing:
     """The bakery's past pricing practice, used only to generate the history log."""
 
@@ -113,7 +98,6 @@ class Scenario:
     carryover_enabled: bool  # sell leftover multi-day items as day-old tomorrow
     historical_pricing: HistoricalPricing
     targets: dict[str, list[float]] = field(default_factory=dict)  # report-card metric -> [low, high]
-    tgtg: TgtgSettings | None = None  # None = leftovers use salvage_fraction instead of TGTG bags
 
     @property
     def open_hours(self) -> list[int]:
@@ -180,15 +164,6 @@ def validate_scenario(scenario: Scenario) -> None:
                 product.product_id, 0
             ):
                 problems.append(f"bake_quantities[{day_of_week}][{product.product_id}] must be 0 (not on the menu)")
-    if scenario.tgtg is not None and (
-        scenario.tgtg.bag_capacity < 0
-        or scenario.tgtg.bag_retail_value <= 0
-        or scenario.tgtg.bag_price < 0
-        or not 0 <= scenario.tgtg.bag_fee_share < 1
-    ):
-        problems.append(
-            "tgtg: bag_capacity >= 0, bag_retail_value > 0, bag_price >= 0, 0 <= bag_fee_share < 1 required"
-        )
     for product_id in product_ids:
         shares = [batch.share for batch in scenario.bake_schedule if batch.product_id == product_id]
         if abs(sum(shares) - 1) > 1e-6:
@@ -211,8 +186,6 @@ def scenario_from_dict(raw: dict) -> Scenario:
     raw["customer_types"] = [CustomerType(**customer_type) for customer_type in raw["customer_types"]]
     raw["bake_schedule"] = [BakeBatch(**batch) for batch in raw["bake_schedule"]]
     raw["historical_pricing"] = HistoricalPricing(**raw["historical_pricing"])
-    if raw.get("tgtg") is not None:
-        raw["tgtg"] = TgtgSettings(**raw["tgtg"])
     raw.pop("_comment", None)
     return Scenario(**raw)
 

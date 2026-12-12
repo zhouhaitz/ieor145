@@ -4,7 +4,7 @@ Day-by-day bakery simulation (Subagent B).
 For each day: day-old stock carries in (if enabled), scheduled batches are baked, each
 customer arrives in time order and picks items one at a time from what is on the shelf at
 the current hour's prices, and at closing leftovers are carried over (multi-day items, if
-enabled) or sold in Too Good To Go bags / donated (or salvaged if the scenario has no TGTG).
+enabled) or wasted (valued by the scenario's salvage_fraction).
 Customers come from arrivals.draw_day_customers, so results depend on the policies only through
 prices and bake quantities. Without a production policy the scenario's bake schedule is used;
 with one, everything is baked at opening from the policy's quantities.
@@ -96,33 +96,6 @@ def validate_bake_quantities(
             )
         validated[product_id] = int(units)
     return validated
-
-
-def fill_tgtg_bags(scenario: Scenario, leftover_units: dict[OptionKey, int]) -> tuple[int, dict[OptionKey, int]]:
-    """Fill TGTG bags with leftovers, most valuable first; returns (full bags, units in full bags per option)."""
-    tgtg = scenario.tgtg
-    units_in_full_bags = dict.fromkeys(leftover_units, 0)
-    if tgtg is None or tgtg.bag_capacity <= 0:
-        return 0, units_in_full_bags
-    by_descending_menu_price = sorted(
-        leftover_units, key=lambda option: (-scenario.product(option[0]).base_price, option[0], option[1])
-    )
-    full_bags = 0
-    current_bag_units: dict[OptionKey, int] = {}
-    current_bag_value = 0.0
-    for option in by_descending_menu_price:
-        menu_price = scenario.product(option[0]).base_price
-        for _ in range(leftover_units[option]):
-            current_bag_units[option] = current_bag_units.get(option, 0) + 1
-            current_bag_value += menu_price
-            if current_bag_value >= tgtg.bag_retail_value:
-                full_bags += 1
-                for bagged_option, bagged_units in current_bag_units.items():
-                    units_in_full_bags[bagged_option] += bagged_units
-                current_bag_units, current_bag_value = {}, 0.0
-                if full_bags == tgtg.bag_capacity:
-                    return full_bags, units_in_full_bags
-    return full_bags, units_in_full_bags
 
 
 def format_options(available_options: list[OptionKey], prices: dict[OptionKey, float]) -> str:
@@ -314,8 +287,7 @@ def simulate(
             if carried_units[option] > 0:
                 carryover[option] = carried_units[option]
         not_carried_units = {option: leftover_units[option] - carried_units[option] for option in option_keys}
-        tgtg_bags, tgtg_units = fill_tgtg_bags(scenario, not_carried_units)
-        day_rows.append((day_index, day_date, day_of_week, split, day_customers.demand_multiplier, tgtg_bags))
+        day_rows.append((day_index, day_date, day_of_week, split, day_customers.demand_multiplier))
         for option in option_keys:
             product_id, age = option
             inventory_rows.append(
@@ -329,8 +301,6 @@ def simulate(
                     carried_units[option],
                     not_carried_units[option],
                     sellout_minutes.get(option, float("nan")),
-                    tgtg_units[option],
-                    not_carried_units[option] - tgtg_units[option],
                 )
             )
 

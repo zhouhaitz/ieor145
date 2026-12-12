@@ -1469,11 +1469,5 @@
       0.8,
       2.0
     ]
-  },
-  "tgtg": {
-    "bag_capacity": 8,
-    "bag_retail_value": 18.0,
-    "bag_price": 5.99,
-    "bag_fee_share": 0.34
   }
 }

@@ -3,13 +3,11 @@ Policy evaluation: run pricing + production policies on the same test days and c
 
 Every entry faces the identical customers (same seeds), so differences in profit, revenue and
 waste come only from the prices and bake quantities each entry chooses. Profit is revenue plus
-leftover revenue (TGTG bags, or salvage when the scenario has no TGTG) minus bake cost; donated
-units earn nothing. Averaging over several seeds shows how much a result depends on luck.
+salvage revenue (wasted units times salvage_fraction) minus bake cost. Averaging over several seeds
+shows how much a result depends on luck.
 """
 
 from __future__ import annotations
-
-from dataclasses import replace
 
 import numpy as np
 import pandas as pd
@@ -18,7 +16,7 @@ from bakery_sim.config import Scenario
 from bakery_sim.interfaces import NO_PURCHASE, PricingPolicy, ProductionPolicy
 from bakery_sim.simulator import simulate_test
 
-SUMMARY_METRICS = ["profit", "revenue", "tgtg_revenue", "donated_units", "sell_through"]
+SUMMARY_METRICS = ["profit", "revenue", "salvage_revenue", "wasted_units", "sell_through"]
 
 
 def unit_costs(scenario: Scenario) -> dict[str, float]:
@@ -31,20 +29,9 @@ def salvage_values(scenario: Scenario) -> dict[str, float]:
     return {product.product_id: scenario.salvage_fraction * product.base_price for product in scenario.products}
 
 
-def menu_prices(scenario: Scenario) -> dict[str, float]:
-    """Menu price of each product (used to value TGTG bags)."""
-    return {product.product_id: product.base_price for product in scenario.products}
-
-
-def scenario_variant(
-    scenario: Scenario, demand_scale: float = 1.0, bag_capacity: int | None = None, seed: int | None = None
-) -> Scenario:
-    """Copy of the scenario with scaled customer traffic, a different TGTG bag capacity and/or seed."""
+def scenario_variant(scenario: Scenario, demand_scale: float = 1.0, seed: int | None = None) -> Scenario:
+    """Copy of the scenario with scaled customer traffic and/or a different seed."""
     changes: dict = {"daily_customers": {day: count * demand_scale for day, count in scenario.daily_customers.items()}}
-    if bag_capacity is not None:
-        if scenario.tgtg is None:
-            raise ValueError("bag_capacity was given but the scenario has no TGTG settings")
-        changes["tgtg"] = replace(scenario.tgtg, bag_capacity=bag_capacity)
     if seed is not None:
         changes["seed"] = seed
     return scenario.with_overrides(**changes)
@@ -55,9 +42,7 @@ def evaluate_policy(
 ) -> dict:
     """Per-day means on the test days; production_policy=None bakes the bakery's historical quantities."""
     test_run = simulate_test(scenario, pricing_policy, production_policy)
-    summary = test_run.daily_summary(
-        unit_costs(scenario), salvage_values(scenario), tgtg=scenario.tgtg, menu_prices=menu_prices(scenario)
-    )
+    summary = test_run.daily_summary(unit_costs(scenario), salvage_values(scenario))
     day_count = test_run.days["day_index"].nunique()
     purchases = test_run.choices[test_run.choices["chosen_product_id"] != NO_PURCHASE]
     return {
@@ -66,11 +51,10 @@ def evaluate_policy(
         "profit": summary["profit"].sum() / day_count,
         "revenue": summary["revenue"].sum() / day_count,
         "bake_cost": summary["cost"].sum() / day_count,
-        "tgtg_revenue": summary["salvage_revenue"].sum() / day_count,  # salvage revenue when TGTG is off
+        "salvage_revenue": summary["salvage_revenue"].sum() / day_count,
         "units_baked": summary["baked_units"].sum() / day_count,
         "units_sold": summary["sold_units"].sum() / day_count,
-        "tgtg_units": summary["tgtg_units"].sum() / day_count,
-        "donated_units": summary["donated_units"].sum() / day_count,
+        "wasted_units": summary["wasted_units"].sum() / day_count,
         "sell_through": summary["sold_units"].sum() / summary["baked_units"].sum(),
         "average_price_paid": purchases["price_paid"].mean(),
     }
