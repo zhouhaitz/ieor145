@@ -121,3 +121,37 @@ def test_save_run_summary_writes_one_csv_per_table(summary, tmp_path):
         saved = pd.read_csv(tmp_path / "run" / f"{table_name}.csv")
         assert list(saved.columns) == list(table.columns)
         assert len(saved) == len(table)
+
+
+class PerCustomerAlternatingPricing:
+    """Test policy: reprices before every customer, alternating menu price and 90% for fresh items."""
+
+    name = "per_customer_alternating"
+    reprice_every_customer = True
+
+    def prices(self, context) -> dict:
+        from bakery_sim.pricing import ladder_price
+
+        fresh_level = 1.0 if context.customers_served_today % 2 == 0 else 0.9
+        return {
+            (product_id, age): ladder_price(
+                context.scenario, product_id, context.day_index, fresh_level if age == 0 else 0.5
+            )
+            for (product_id, age), units in context.inventory.items()
+            if units > 0
+        }
+
+
+def test_run_summary_counts_each_purchase_once_under_per_customer_repricing():
+    from bakery_sim.config import load_scenario
+    from bakery_sim.evaluate import run_summary
+    from bakery_sim.simulator import simulate_test
+
+    scenario = load_scenario("configs/acme.json").with_overrides(n_test_days=2)
+    dataset = simulate_test(scenario, PerCustomerAlternatingPricing())
+    purchases = run_summary(dataset, scenario)["purchases"]
+    raw_purchases = dataset.choices[dataset.choices["chosen_product_id"] != "none"]
+    assert len(purchases) == len(raw_purchases)
+    assert purchases["price_paid"].sum() == pytest.approx(raw_purchases["price_paid"].sum())
+    assert purchases["level"].notna().all()
+    assert set(purchases.loc[purchases["age"] == 0, "level"].round(2)) <= {1.0, 0.9}
