@@ -22,3 +22,22 @@ def test_readme_links_the_design_doc_and_the_mnl_note():
     assert "docs/simulation_design.md" in readme
     assert "docs/price_aware_mnl.md" in readme
     assert "design-doc" in readme
+
+
+def test_design_doc_states_the_test_day_bake_rule():
+    design_doc = (REPO_ROOT / "docs" / "simulation_design.md").read_text()
+    assert "newsvendor" in design_doc.lower()
+    assert "(p_i - c_i) / p_i" in design_doc
+    assert "0.70 quantile" in design_doc
+
+
+def test_design_doc_justifies_day_old_value_and_flags_the_baseline_caveat():
+    design_doc = (REPO_ROOT / "docs" / "simulation_design.md").read_text()
+    assert "more than half" in design_doc
+    assert "day_old_value_share=0.5" in design_doc and "0.8" in design_doc
+    assert "deeper than" in design_doc
+
+
+def test_design_doc_names_the_arrival_process():
+    design_doc = (REPO_ROOT / "docs" / "simulation_design.md").read_text()
+    assert "non-homogeneous Poisson" in design_doc
