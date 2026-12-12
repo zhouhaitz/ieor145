@@ -77,7 +77,7 @@ def test_sales_by_hour_adds_up_to_purchases(summary):
     purchases = summary["purchases"]
     assert by_hour["units_sold"].sum() == len(purchases)
     assert by_hour["revenue"].sum() == pytest.approx(purchases["price_paid"].sum())
-    assert (by_hour["average_price"] == pytest.approx(by_hour["revenue"] / by_hour["units_sold"])).all()
+    assert by_hour["average_price"].tolist() == pytest.approx((by_hour["revenue"] / by_hour["units_sold"]).tolist())
 
 
 def test_inventory_sell_through_uses_start_plus_baked_units(summary):

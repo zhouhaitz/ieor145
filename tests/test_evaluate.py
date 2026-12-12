@@ -22,7 +22,7 @@ def test_compare_policies_has_one_row_per_entry(small_scenario):
         "fixed": (FixedPricePolicy(), None),
         "historical": (HistoricalPricingPolicy(small_scenario), HistoricalProduction(small_scenario)),
     }
-    table = compare_policies(small_scenario, entries)
+    table = compare_policies(small_scenario, entries, seeds=[1])
     assert table["entry"].tolist() == ["fixed", "historical"]
     assert table["pricing"].tolist() == ["fixed_price", "historical"]
     assert (table["sell_through_mean"].between(0, 1)).all()
