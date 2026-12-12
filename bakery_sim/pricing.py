@@ -154,6 +154,15 @@ class PriceRule:
     product_ids: list[str] | None = None
     ages: list[int] | None = None
 
+    def __post_init__(self) -> None:
+        for filter_name, element_type in (("hours", int), ("product_ids", str), ("ages", int)):
+            values = getattr(self, filter_name)
+            is_list = isinstance(values, list | tuple)
+            is_list_of_type = is_list and all(isinstance(value, element_type) for value in values)
+            if values is not None and not is_list_of_type:
+                expected = f"None or a list of {element_type.__name__}"
+                raise ValueError(f"PriceRule {filter_name} must be {expected}, got {values!r}")
+
     def matches(self, hour: int, product_id: str, age: int) -> bool:
         return (
             (self.hours is None or hour in self.hours)

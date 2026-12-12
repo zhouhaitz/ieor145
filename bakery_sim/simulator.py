@@ -250,7 +250,11 @@ def simulate(
     first_date = date.fromisoformat(scenario.start_date)
     option_keys = scenario.option_keys()
     carryover: dict[OptionKey, int] = {}
-    reprices_every_customer = getattr(policy, "reprice_every_customer", False) is True
+    reprices_every_customer = getattr(policy, "reprice_every_customer", False)
+    if not isinstance(reprices_every_customer, bool):
+        raise ValueError(
+            f"Policy {policy.name!r}: reprice_every_customer must be True or False, got {reprices_every_customer!r}"
+        )
 
     for day_index in day_indices:
         day_of_week = arrivals.day_of_week_for(scenario, day_index)
