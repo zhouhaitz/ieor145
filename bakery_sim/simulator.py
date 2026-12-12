@@ -3,11 +3,13 @@ Day-by-day bakery simulation (Subagent B).
 
 For each day: day-old stock carries in (if enabled), scheduled batches are baked, each
 customer arrives in time order and picks items one at a time from what is on the shelf at
-the current hour's prices, and at closing leftovers are carried over (multi-day items, if
+the prices set before they arrived (once per hour, or before each customer for policies with
+reprice_every_customer = True), and at closing leftovers are carried over (multi-day items, if
 enabled) or wasted (valued by the scenario's salvage_fraction).
 Customers come from arrivals.draw_day_customers, so results depend on the policies only through
 prices and bake quantities. Without a production policy the scenario's bake schedule is used;
-with one, everything is baked at opening from the policy's quantities.
+with one, everything is baked at opening from the policy's quantities. simulate_test also runs a few
+warm-up days before the test days (then drops them) so the first test day starts with day-old stock.
 """
 
 from __future__ import annotations
