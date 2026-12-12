@@ -4,7 +4,7 @@ The simulator's customers follow the price-aware multinomial logit of Lecture 20
 
 ## Model
 
-Write the price of copy $(i,a)$ as a level $\ell_{i,a} = p_{i,a} / b_i$, with $b_i$ the item's menu price on that day. If $S$ is the set of copies on the shelf, one pick chooses copy $(i,a)$ with probability
+Write the price of copy $(i,a)$ as a level $\ell_{i,a} = p_{i,a} / b_i$, with $b_i$ the item's menu price on that day (the Acme scenario has no menu price increase, so this is the base price). If $S$ is the set of copies on the shelf, one pick chooses copy $(i,a)$ with probability
 
 $$
 P(i,a \mid S) \;=\; \frac{\exp\!\big(\mu_{i,a} - \alpha\,\ell_{i,a}\big)}{1 + \sum_{(k,b)\in S} \exp\!\big(\mu_{k,b} - \alpha\,\ell_{k,b}\big)},
@@ -14,9 +14,9 @@ $$
 
 | Symbol | Meaning |
 | --- | --- |
-| $i$, $a$ | product and age in days (0 fresh, 1 day-old); $(i,a)$ is one "copy" |
+| $i$, $a$ | product and age in days (0 fresh, 1 day-old, 2 two days old); $(i,a)$ is one "copy" |
 | $\ell_{i,a}$ | price level: offered price divided by the product's current menu price |
-| $\mu_{i,a}$ | value of the copy at level 0 (appeal, shrunk by the day-old share for $a=1$) |
+| $\mu_{i,a}$ | popularity of the copy: its utility at level 0 (appeal, times $r^a$ for age $a$) |
 | $\alpha$ | price sensitivity, shared by all copies |
 | $S$ | copies on the shelf right now |
 | the $1$ | leaving without buying (utility 0) |
@@ -46,7 +46,7 @@ from bakery_sim.simulator import simulate_history
 
 history = simulate_history(scenario).view("door_counter")
 model = fit_price_aware_mnl(history.choices, scenario)
-levels = {("croissant", 0): 1.0, ("sourdough", 0): 0.85, ("sourdough", 1): 0.55}
+levels = {("croissant", 0): 1.0, ("sour-loaf", 0): 0.9, ("sour-loaf", 1): 0.5}  # levels on the 10% grid
 probabilities = purchase_probabilities(model, levels)  # also has the key "none" for leaving
 ```
 

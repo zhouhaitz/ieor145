@@ -6,8 +6,8 @@ We compare pricing models for a bakery: static price rules and dynamic programs 
 
 ## How a simulated day works
 
-1. **Morning.** Yesterday's unsold items that are still within their shelf life move to the shelf as day-old. The production policy decides the bake once, at opening (7:00).
-2. **Arrivals.** About 300 customers come through the day, following the hourly traffic shape, scaled by a random busy-day factor. Every customer's randomness is drawn before any price is set, so two pricing models face identical people.
+1. **Morning bake.** Yesterday's unsold items that are still within their shelf life move to the shelf as day-old. The production policy then sets the one bake of the day at opening (7:00): on test days the newsvendor rule below, the same for every pricing model.
+2. **Arrivals.** About 300 customers come through the day as a non-homogeneous Poisson process: hourly rates follow the Popular Times shape and are scaled by a random busy-day factor. Every customer's randomness is drawn before any price is set, so two pricing models face identical people.
 3. **Prices.** The pricing policy sets a price for every (item, age) on the shelf: each open hour, or before each customer if it asks to.
 4. **Picks.** A customer plans 1 + Poisson(1.1) picks. Each pick is a choice among the items in stock (fresh and day-old) or leaving, from the choice model below. Leaving ends the visit.
 5. **Close (17:00).** Unsold items with shelf life left become day-old tomorrow. The rest is waste, valued at 0% of menu price.
@@ -37,7 +37,7 @@ Labels: **SOURCED** (taken from data or a public source, listed in `docs/sources
 | Planned picks | 1 + Poisson(1.1), mean 2.1 | Public bakery transaction log | SOURCED |
 | Customer types | One (walk-in) | No segment data | ASSUMED |
 | Item popularity | Seeded draw (seed 145); 90th over 10th percentile item about 3.5 | No sales by item | ASSUMED |
-| Day-old value | A day-old item keeps r = 0.65 of a fresh item's value (r^a at age a) | Day-old sells at about 50% off in practice | ASSUMED |
+| Day-old value | A day-old item keeps r = 0.65 of a fresh item's value (r^a at age a) | Bakeries routinely sell day-old at about 50% off, so customers must value it at more than half of fresh; 0.65 sits above that. Results should be rerun at 0.50 and 0.80 as a sensitivity check (`scenario_variant(scenario, day_old_value_share=0.5)`, then `0.8`) | ASSUMED |
 | Value scale | 0.65 of menu price | Tuned to the report card | CALIBRATED |
 | Price spread | 0.20 of menu price | Tuned to the report card | CALIBRATED |
 
@@ -55,8 +55,15 @@ Labels: **SOURCED** (taken from data or a public source, listed in `docs/sources
 | Assumption | Value | Why | Label |
 | --- | --- | --- | --- |
 | Bake | One batch at opening, no mid-day bakes | Simplest policy | ASSUMED |
+| Test-day bake | Newsvendor: the 0.70 quantile of past fresh daily sales of that item on that weekday | Standard single-period rule for perishables under uncertain demand; one shared bake isolates pricing | ASSUMED |
 | History bake | 1.2 times expected full-price demand | Leaves some leftovers | CALIBRATED |
 | Waste | Valued at 0% of menu price | No resale channel | ASSUMED |
+
+**Newsvendor rule.** For item $i$ on weekday $d$, bake
+
+$$q_{i,d} = F_{i,d}^{-1}\left(\frac{p_i - c_i}{p_i\,}\right),$$
+
+where $F_{i,d}$ is the distribution of past fresh daily sales (from the history's register), $p_i$ the menu price and $c_i$ the unit cost. The critical ratio (p_i - c_i) / p_i is underage cost (lost margin $p_i - c_i$) over underage plus overage cost (the unit cost $c_i$ of a unit that goes unsold, valued at 0), which is 0.70 here because $c_i = 30\%$ of $p_i$.
 
 ### Calibration and scoring
 
@@ -102,7 +109,8 @@ All numbers below come from the simulator on the 60-day history (seed 145).
 - Substitution follows the logit model (IIA): removing an item shifts demand to the others in proportion to their shares.
 - Item popularity and the day-old value share (0.65) are synthetic; no sales data by item.
 - No within-day freshness: an item is as good at 4pm as at 7am.
-- The newsvendor bake ignores day-old stock already on the shelf.
+- The newsvendor bake ignores day-old stock already on the shelf, values an unsold fresh unit at 0 even when it could sell day-old, and learns from sales, which understate demand on sellout days.
+- The static baseline (M1) sells day-old at 50% off, deeper than the 0.65 value customers place on it, so any policy that discounts day-old less beats the baseline on that alone; isolate day-old effects before crediting other rules.
 - 300 customers a day and a 30% unit cost are assumed.
 - Prices are mostly Ferry Building online proxies, not Berkeley shelf prices.
 - The same hours every day, including weekends.
