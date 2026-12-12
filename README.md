@@ -7,7 +7,8 @@ A synthetic Acme Bread simulator for our IEOR 145 project. We write pricing poli
 ## Quickstart
 1. `pip install -r requirements.txt`, or open the notebook in [Colab](https://colab.research.google.com/github/zhouhaitz/ieor145/blob/main/notebooks/experiments.ipynb) (its first cell clones the repo).
 2. Open `notebooks/experiments.ipynb` and run all (about 1 minute). It loads the history, runs the M1 baseline and three static rule examples, fits the price-aware MNL, runs a per-customer DP stub and compares everything.
-3. Add your policy as another entry in the comparison and copy the table into the report.
+3. Build your own model in your folder under [`experiments/`](experiments/README.md) (one per teammate and model); each has a `starter.ipynb` wired to the repo.
+4. Compare it with M1 there (the starter does this), and save the standard tables for the report.
 
 The notebook runs from the repo root or from `notebooks/`. Check the repo with `make check`.
 
