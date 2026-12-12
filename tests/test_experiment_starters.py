@@ -28,4 +28,6 @@ def test_folder_has_readme_and_cleared_starter_notebook(folder_name):
 def test_starter_notebook_runs(folder_name, tmp_path):
     folder = REPO_ROOT / "experiments" / folder_name
     notebook = nbformat.read(folder / "starter.ipynb", as_version=4)
-    NotebookClient(notebook, kernel_name="python3", timeout=600, resources={"metadata": {"path": str(folder)}}).execute()
+    NotebookClient(
+        notebook, kernel_name="python3", timeout=600, resources={"metadata": {"path": str(folder)}}
+    ).execute()
