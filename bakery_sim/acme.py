@@ -26,8 +26,8 @@ WALK_IN_WTP_SPREAD_FRACTION = 0.25  # starting guess, calibrated later
 WALK_IN_DAY_OLD_VALUE_SHARE = 0.65  # a day-old item is worth 65% of a fresh one to the customer
 DEFAULT_POPULARITY_RATIO = 3.5
 DEFAULT_POPULARITY_SEED = 145
-DEFAULT_VALUE_SCALE = 0.6  # current calibrated willingness-to-pay multiplier
-DEFAULT_SPREAD_FRACTION = 0.2  # current calibrated spread fraction
+DEFAULT_VALUE_SCALE = 0.65  # calibrated willingness-to-pay multiplier (docs/acme_calibration_log.csv)
+DEFAULT_SPREAD_FRACTION = 0.2  # calibrated spread fraction
 MINIMUM_APPEAL = 0.05
 PRICE_LADDER = [1.0, 0.9, 0.8, 0.7, 0.6, 0.5, 0.4, 0.3, 0.2, 0.1]
 BASKET_EXTRA_MEAN = 1.1  # planned items = 1 + Poisson(1.1), about 2.1 items per transaction
