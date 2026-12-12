@@ -1,10 +1,10 @@
 """
-Command line: `python -m bakery_sim generate` and `python -m bakery_sim calibrate`.
+Command line: `python -m bakery_sim generate`, `calibrate`, `build-acme` and `design-doc`.
 
 generate writes the with/without-carryover dataset pair (one dataset if the config has carryover off)
 and prints each report card;
 calibrate fits the unobservable inputs, optionally writes them back to a config file, and
-saves the full candidate log.
+saves the full candidate log; design-doc fills docs/simulation_design.template.md from the config.
 """
 
 from __future__ import annotations
@@ -23,6 +23,7 @@ from bakery_sim.acme import (
 )
 from bakery_sim.calibrate import calibrate
 from bakery_sim.config import Scenario, load_scenario
+from bakery_sim.design_doc import DEFAULT_TEMPLATE_PATH, run_design_doc
 from bakery_sim.generate import generate_datasets
 from bakery_sim.report_card import format_report_card, report_card
 from bakery_sim.simulator import simulate_history
@@ -116,11 +117,20 @@ def main() -> None:
     build_acme_parser.add_argument("--value-scale", type=float, default=DEFAULT_VALUE_SCALE)
     build_acme_parser.add_argument("--spread-fraction", type=float, default=DEFAULT_SPREAD_FRACTION)
 
+    design_doc_parser = subcommands.add_parser(
+        "design-doc", help="write the simulation design document with numbers filled from the config and simulator"
+    )
+    design_doc_parser.add_argument("--config", type=Path, required=True, help="scenario JSON")
+    design_doc_parser.add_argument("--out", type=Path, required=True, help="where to write the finished document")
+    design_doc_parser.add_argument("--template", type=Path, default=DEFAULT_TEMPLATE_PATH, help="template markdown")
+
     arguments = parser.parse_args()
     if arguments.command == "generate":
         run_generate(arguments.config, arguments.out)
     elif arguments.command == "build-acme":
         run_build_acme(arguments)
+    elif arguments.command == "design-doc":
+        run_design_doc(config_path=arguments.config, template_path=arguments.template, output_path=arguments.out)
     else:
         run_calibrate(arguments)
 

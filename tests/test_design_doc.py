@@ -4,13 +4,13 @@ import re
 from pathlib import Path
 
 import pytest
+
+from bakery_sim.config import load_scenario
 from bakery_sim.design_doc import (
     config_values,
     render_template,
     run_design_doc,
 )
-
-from bakery_sim.config import load_scenario
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CONFIG_PATH = REPO_ROOT / "configs" / "acme.json"
