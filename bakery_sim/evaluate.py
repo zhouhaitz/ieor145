@@ -21,6 +21,7 @@ import pandas as pd
 from bakery_sim.config import Scenario
 from bakery_sim.dataset import Dataset
 from bakery_sim.interfaces import NO_PURCHASE, PricingPolicy, ProductionPolicy
+from bakery_sim.pricing import current_menu_price
 from bakery_sim.simulator import simulate_test
 
 DEFAULT_TEST_SEEDS = [1, 2, 3, 4, 5]
@@ -64,7 +65,7 @@ def popular_items(register_history: Dataset, quantile: float = 0.75) -> list[str
 
 def run_summary(dataset: Dataset, scenario: Scenario) -> dict[str, pd.DataFrame]:
     """Four tables for one run: purchases, sales_by_hour, inventory (per day, item, age) and daily_totals."""
-    purchases = _purchases_table(dataset)
+    purchases = _purchases_table(dataset, scenario)
     inventory = _inventory_table(dataset)
     return {
         "purchases": purchases,
@@ -82,14 +83,15 @@ def save_run_summary(summary: dict[str, pd.DataFrame], directory: str | Path) ->
         table.to_csv(directory / f"{table_name}.csv", index=False)
 
 
-def _purchases_table(dataset: Dataset) -> pd.DataFrame:
-    """Every purchase with its day of week and the ladder level it was sold at."""
+def _purchases_table(dataset: Dataset, scenario: Scenario) -> pd.DataFrame:
+    """Every purchase with its day of week and ladder level (price paid / that day's menu price)."""
     purchases = dataset.choices[dataset.choices["chosen_product_id"] != NO_PURCHASE]
     purchases = purchases.rename(columns={"chosen_product_id": "product_id", "chosen_age": "age"})
-    price_levels = dataset.prices.rename(columns={"price_level": "level"})[
-        ["day_index", "hour", "product_id", "age", "level"]
+    menu_prices = [
+        current_menu_price(scenario=scenario, product_id=product_id, day_index=day_index)
+        for product_id, day_index in zip(purchases["product_id"], purchases["day_index"], strict=True)
     ]
-    purchases = purchases.merge(price_levels, on=["day_index", "hour", "product_id", "age"], how="left")
+    purchases = purchases.assign(level=(purchases["price_paid"] / menu_prices).round(2))
     purchases = purchases.merge(dataset.days[["day_index", "day_of_week"]], on="day_index", how="left")
     columns = ["day_index", "day_of_week", "hour", "product_id", "age", "price_paid", "level"]
     return purchases[columns].reset_index(drop=True)
