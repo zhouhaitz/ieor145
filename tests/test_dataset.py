@@ -13,7 +13,7 @@ from bakery_sim.interfaces import TABLE_COLUMNS, TRUTH_ONLY_COLUMNS
 def tiny_dataset() -> Dataset:
     days = pd.DataFrame([(0, "2026-09-07", "Mon", "history", 1.1)], columns=TABLE_COLUMNS["days"])
     prices = pd.DataFrame(
-        [(0, 7, "croissant", 0, 5.0, 1.0, "base"), (0, 7, "bread", 1, 2.2, 0.55, "day_old")],
+        [(0, 7, 0, "croissant", 0, 5.0, 1.0, "base"), (0, 7, 0, "bread", 1, 2.2, 0.55, "day_old")],
         columns=TABLE_COLUMNS["prices"],
     )
     choice_rows = [
