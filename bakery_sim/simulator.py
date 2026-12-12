@@ -227,6 +227,7 @@ def simulate(
                 day_index=day_index,
                 day_of_week=day_of_week,
                 available_product_ids=list(menu_product_ids),
+                carried_over_stock={option: units for option, units in start_units.items() if units > 0},
             )
             bake_quantities = validate_bake_quantities(
                 scenario=scenario,
