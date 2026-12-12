@@ -38,11 +38,6 @@ def salvage_values(scenario: Scenario) -> dict[str, float]:
     return {product.product_id: scenario.salvage_fraction * product.base_price for product in scenario.products}
 
 
-def menu_prices(scenario: Scenario) -> dict[str, float]:
-    """Menu price of each product (used to value TGTG bags)."""
-    return {product.product_id: product.base_price for product in scenario.products}
-
-
 def scenario_variant(
     scenario: Scenario, demand_scale: float = 1.0, day_old_value_share: float | None = None, seed: int | None = None
 ) -> Scenario:

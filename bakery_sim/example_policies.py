@@ -102,7 +102,7 @@ class NewsvendorProduction:
     Bakes, per product and weekday, an empirical quantile of past daily units sold (newsvendor rule).
 
     Default critical ratio per product = (price - unit_cost) / price, i.e. leftovers are valued at 0:
-    TGTG capacity is small relative to the menu, so most leftovers are donated or wasted.
+    Leftovers that cannot carry over are wasted.
     Sales are censored on sellout days (history shows units sold, not demand), so the quantile is biased
     low when the historical bake was tight. Only fresh (age 0) sales count: they are what baking supplies.
     """

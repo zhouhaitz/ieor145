@@ -38,13 +38,13 @@ def tiny_dataset() -> Dataset:
     return Dataset(
         scenario_id="tiny",
         days=pd.DataFrame(
-            [(0, "2026-09-07", "Mon", "history", 1.0, 0), (1, "2026-09-08", "Tue", "history", 1.0, 0)],
+            [(0, "2026-09-07", "Mon", "history", 1.0), (1, "2026-09-08", "Tue", "history", 1.0)],
             columns=TABLE_COLUMNS["days"],
         ),
         prices=pd.DataFrame(columns=TABLE_COLUMNS["prices"]),
         choices=pd.DataFrame(choice_rows, columns=TABLE_COLUMNS["choices"]),
         inventory=pd.DataFrame(
-            [(0, "croissant", 0, 0, 100, 60, 0, 10, np.nan, 0, 10)], columns=TABLE_COLUMNS["inventory"]
+            [(0, "croissant", 0, 0, 100, 60, 0, 10, np.nan)], columns=TABLE_COLUMNS["inventory"]
         ),
     )
 
