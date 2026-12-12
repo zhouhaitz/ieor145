@@ -71,9 +71,9 @@ Labels: **SOURCED** (taken from data or a public source, listed in `docs/sources
 
 Each pick follows the price-aware multinomial logit of Lecture 20. Write a copy as (item $i$, age $a$) and its price as a level $\ell$ (price divided by menu price). If $S$ is the set of copies on the shelf, the probability of picking copy $(i,a)$ is
 
-$$P(i,a) = \frac{\exp(\mu_{i,a} - \alpha\,\ell_{i,a})}{1 + \sum_{(k,b)\in S} \exp(\mu_{k,b} - \alpha\,\ell_{k,b})}, \qquad \mu_{i,a} = \frac{V_i\, r^a}{\sigma}, \qquad \alpha = \frac{1}{\sigma},$$
+$$P(i,a) = \frac{\exp(\mu_{i,a} - \alpha\,\ell_{i,a})}{1 + \sum_{(k,b)\in S} \exp(\mu_{k,b} - \alpha\,\ell_{k,b})}, \qquad \mu_{i,a} = \frac{V_i\, r^a}{\mathit{f\,}}, \qquad \alpha = \frac{1}{\mathit{f\,}},$$
 
-where the $1$ in the denominator is leaving. Here $V_i$ is the value scale ({value_scale}) times the item's popularity, $r = {day_old_value_share}$ is the day-old value share, and $\sigma = {spread_fraction}$ is the price spread, so $\alpha = 1/{spread_fraction}$. See `docs/price_aware_mnl.md` for fitting and use in a DP.
+where the $1$ in the denominator is leaving. Here $V_i$ is the value scale ({value_scale}) times the item's popularity, $r = {day_old_value_share}$ is the day-old value share, and $f = {spread_fraction}$ is the spread of customer values as a fraction of menu price (`wtp_spread_fraction`), so $\alpha = 1/{spread_fraction}$. See `docs/price_aware_mnl.md` for fitting and use in a DP.
 
 ## Validation
 

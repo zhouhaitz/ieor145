@@ -36,7 +36,9 @@ $$
 \max_{\mu,\,\alpha}\ \sum_{n=1}^{N} \Big[ u_{c_n} - \log\Big(1 + \sum_{(k,b)\in S_n} e^{u_{k,b}}\Big) \Big],\qquad u_{k,b} = \mu_{k,b} - \alpha\,\ell_{k,b},
 $$
 
-with $u_{c_n}=0$ when the customer left. The objective is concave; `fit_price_aware_mnl` uses an analytic gradient and L-BFGS-B, with $\mu\in[-20,20]$ (a copy never chosen would go to $-\infty$). Use the door-counter view: it keeps walk-outs, which the register view lacks. Prices must vary in the history, otherwise $\alpha$ is not identified.
+with $u_{c_n}=0$ when the customer left. The objective is concave; `fit_price_aware_mnl` uses an analytic gradient and L-BFGS-B, with $\mu\in[-20,20]$ (a copy never chosen would go to $-\infty$). Use the door-counter view: it keeps walk-outs. Fitting on the register view still gets $\alpha$ about right but pushes every $\mu$ to the $+20$ bound, because leaving is never observed. Prices must vary in the history, otherwise $\alpha$ is not identified.
+
+**What the history covers.** Fresh items were offered mostly at levels 1.0 and 0.7 (last hour), and at 0.5–0.9 only on deal days; day-old items only at 0.5. So each day-old $\mu$ is pinned at 0.5, and prices below 0.5 rely on the shared $\alpha$ extrapolating. A copy never offered in the history (here the 2-day-old levain) has no $\mu$, and `purchase_probabilities` raises `KeyError` for it: price only copies in `model.mu`.
 
 ```python
 from bakery_sim.estimate import fit_price_aware_mnl, purchase_probabilities
@@ -52,4 +54,4 @@ probabilities = purchase_probabilities(model, levels)  # also has the key "none"
 
 ## Using it in the DP
 
-Solve the DP once each morning into a table (state: stock and time; value and best level) and look prices up before each customer. Re-solving before every customer gives the same answer, because the table already covers every state, and it is very slow.
+Solve the DP once each morning into a table (state: stock and time; value and best level) and look prices up before each customer. Re-solving before every customer gives the same answer for a table indexed by customers left and stock, because the table already covers every state, and it is very slow: a test run has about 9,700 customers, versus 32 morning solves.
