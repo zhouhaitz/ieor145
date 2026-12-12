@@ -21,7 +21,7 @@ import pandas as pd
 
 from bakery_sim import arrivals, choice
 from bakery_sim.config import Scenario
-from bakery_sim.dataset import Dataset
+from bakery_sim.dataset import TABLE_NAMES, Dataset
 from bakery_sim.interfaces import (
     NO_PURCHASE,
     OPTION_SEPARATOR,
@@ -388,6 +388,15 @@ def simulate(
     )
 
 
+def keep_days_from(dataset: Dataset, first_day_index: int) -> Dataset:
+    """The dataset without the days before first_day_index, in all four tables."""
+    tables = {}
+    for table_name in TABLE_NAMES:
+        table = getattr(dataset, table_name)
+        tables[table_name] = table[table["day_index"] >= first_day_index].reset_index(drop=True)
+    return Dataset(scenario_id=dataset.scenario_id, **tables)
+
+
 def simulate_history(scenario: Scenario) -> Dataset:
     """History days (0..n_history_days-1) under HistoricalPricingPolicy, split='history'."""
     return simulate(
@@ -399,13 +408,18 @@ def simulate_history(scenario: Scenario) -> Dataset:
 
 
 def simulate_test(
-    scenario: Scenario, policy: PricingPolicy, production_policy: ProductionPolicy | None = None
+    scenario: Scenario,
+    policy: PricingPolicy,
+    production_policy: ProductionPolicy | None = None,
+    warm_up_days: int = 2,
 ) -> Dataset:
-    """Test days (n_history_days..n_days-1) under the given policies, split='test'."""
-    return simulate(
+    """Test days under the given policies; warm-up days just before them run too, so day-old stock is realistic."""
+    first_test_day = scenario.n_history_days
+    full_run = simulate(
         scenario=scenario,
         policy=policy,
-        day_indices=list(range(scenario.n_history_days, scenario.n_days)),
+        day_indices=list(range(first_test_day - warm_up_days, scenario.n_days)),
         split="test",
         production_policy=production_policy,
     )
+    return keep_days_from(full_run, first_day_index=first_test_day)
