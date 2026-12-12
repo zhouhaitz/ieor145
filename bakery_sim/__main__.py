@@ -14,7 +14,13 @@ import json
 from dataclasses import asdict
 from pathlib import Path
 
-from bakery_sim.acme import build_acme_inputs
+from bakery_sim.acme import (
+    DEFAULT_POPULARITY_RATIO,
+    DEFAULT_POPULARITY_SEED,
+    DEFAULT_SPREAD_FRACTION,
+    DEFAULT_VALUE_SCALE,
+    build_acme_inputs,
+)
 from bakery_sim.calibrate import calibrate
 from bakery_sim.config import Scenario, load_scenario
 from bakery_sim.generate import generate_datasets
@@ -68,8 +74,16 @@ def run_calibrate(arguments: argparse.Namespace) -> None:
         write_config(calibrated, arguments.write)
 
 
-def run_build_acme(csv_path: Path, baseline_inputs_path: Path, output_path: Path) -> None:
-    acme_inputs = build_acme_inputs(csv_path=csv_path, baseline_inputs_path=baseline_inputs_path)
+def run_build_acme(arguments: argparse.Namespace) -> None:
+    output_path = arguments.out
+    acme_inputs = build_acme_inputs(
+        csv_path=arguments.csv,
+        baseline_inputs_path=arguments.base,
+        popularity_ratio=arguments.popularity_ratio,
+        popularity_seed=arguments.popularity_seed,
+        value_scale=arguments.value_scale,
+        spread_fraction=arguments.spread_fraction,
+    )
     output_path.write_text(json.dumps(acme_inputs, indent=2) + "\n")
     print(f"Wrote {len(acme_inputs['products'])} products to {output_path}")
 
@@ -97,12 +111,16 @@ def main() -> None:
     build_acme_parser.add_argument("--csv", type=Path, required=True, help="enriched Acme products CSV")
     build_acme_parser.add_argument("--base", type=Path, required=True, help="baseline inputs JSON to copy from")
     build_acme_parser.add_argument("--out", type=Path, required=True, help="where to write the Acme inputs JSON")
+    build_acme_parser.add_argument("--popularity-ratio", type=float, default=DEFAULT_POPULARITY_RATIO)
+    build_acme_parser.add_argument("--popularity-seed", type=int, default=DEFAULT_POPULARITY_SEED)
+    build_acme_parser.add_argument("--value-scale", type=float, default=DEFAULT_VALUE_SCALE)
+    build_acme_parser.add_argument("--spread-fraction", type=float, default=DEFAULT_SPREAD_FRACTION)
 
     arguments = parser.parse_args()
     if arguments.command == "generate":
         run_generate(arguments.config, arguments.out)
     elif arguments.command == "build-acme":
-        run_build_acme(arguments.csv, arguments.base, arguments.out)
+        run_build_acme(arguments)
     else:
         run_calibrate(arguments)
 
