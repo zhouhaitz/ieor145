@@ -239,58 +239,66 @@ def test_fixed_policy_explicit_day_old_level_still_wins(baseline_scenario):
     assert {decision.level for (_, age), decision in decisions.items() if age == 1} == {0.4}
 
 
+@pytest.fixture
+def ten_percent_scenario(baseline_scenario):
+    """Baseline with a 10%-step price ladder, like the Acme config."""
+    return baseline_scenario.with_overrides(price_ladder=[1.0, 0.9, 0.8, 0.7, 0.6, 0.5, 0.4])
+
+
 def levels_of(decisions):
     return {option: decision.level for option, decision in decisions.items()}
 
 
-def test_store_wide_happy_hour_discounts_everything_only_in_its_hours(baseline_scenario):
+def test_store_wide_happy_hour_discounts_everything_only_in_its_hours(ten_percent_scenario):
     policy = RuleBasedPricing([PriceRule(level=0.5, hours=[15, 16])], name="happy_hour")
-    happy = levels_of(policy.prices(stocked_context(baseline_scenario, MONDAY_INDEX, "Mon", hour=15)))
-    regular = levels_of(policy.prices(stocked_context(baseline_scenario, MONDAY_INDEX, "Mon", hour=12)))
+    happy = levels_of(policy.prices(stocked_context(ten_percent_scenario, MONDAY_INDEX, "Mon", hour=15)))
+    regular = levels_of(policy.prices(stocked_context(ten_percent_scenario, MONDAY_INDEX, "Mon", hour=12)))
     assert set(happy.values()) == {0.5}
     assert set(regular.values()) == {1.0}
     assert policy.name == "happy_hour"
 
 
-def test_popular_items_only_discount(baseline_scenario):
-    popular = [baseline_scenario.products[0].product_id]
+def test_popular_items_only_discount(ten_percent_scenario):
+    popular = [ten_percent_scenario.products[0].product_id]
     policy = RuleBasedPricing([PriceRule(level=0.8, product_ids=popular)], name="popular_discount")
-    levels = levels_of(policy.prices(stocked_context(baseline_scenario, MONDAY_INDEX, "Mon", hour=10)))
+    levels = levels_of(policy.prices(stocked_context(ten_percent_scenario, MONDAY_INDEX, "Mon", hour=10)))
     for (product_id, _age), level in levels.items():
         assert level == (0.8 if product_id in popular else 1.0)
 
 
-def test_day_old_by_age_rules_discount_deeper_with_age(baseline_scenario):
+def test_day_old_by_age_rules_discount_deeper_with_age(ten_percent_scenario):
     policy = RuleBasedPricing(day_old_by_age_rules(discount_per_day=0.1), name="day_old_by_age")
-    levels = levels_of(policy.prices(stocked_context(baseline_scenario, MONDAY_INDEX, "Mon", hour=10)))
+    levels = levels_of(policy.prices(stocked_context(ten_percent_scenario, MONDAY_INDEX, "Mon", hour=10)))
     for (_product_id, age), level in levels.items():
         assert level == pytest.approx(1 - 0.1 * age)
 
 
-def test_overlapping_rules_take_the_deepest_discount(baseline_scenario):
+def test_overlapping_rules_take_the_deepest_discount(ten_percent_scenario):
     rules = [PriceRule(level=0.7), PriceRule(level=0.5, hours=[10]), PriceRule(level=0.9, hours=[10])]
     policy = RuleBasedPricing(rules, name="overlap")
-    ten_oclock = policy.prices(stocked_context(baseline_scenario, MONDAY_INDEX, "Mon", hour=10))
-    eleven_oclock = policy.prices(stocked_context(baseline_scenario, MONDAY_INDEX, "Mon", hour=11))
+    ten_oclock = policy.prices(stocked_context(ten_percent_scenario, MONDAY_INDEX, "Mon", hour=10))
+    eleven_oclock = policy.prices(stocked_context(ten_percent_scenario, MONDAY_INDEX, "Mon", hour=11))
     assert set(levels_of(ten_oclock).values()) == {0.5}
     assert set(levels_of(eleven_oclock).values()) == {0.7}
 
 
-def test_no_matching_rule_means_full_price(baseline_scenario):
+def test_no_matching_rule_means_full_price(ten_percent_scenario):
     policy = RuleBasedPricing([PriceRule(level=0.5, hours=[99])], name="never")
-    decisions = policy.prices(stocked_context(baseline_scenario, MONDAY_INDEX, "Mon", hour=10))
+    decisions = policy.prices(stocked_context(ten_percent_scenario, MONDAY_INDEX, "Mon", hour=10))
     assert {decision.level for decision in decisions.values()} == {1.0}
-    assert RuleBasedPricing([], name="empty").prices(stocked_context(baseline_scenario, MONDAY_INDEX, "Mon", hour=10))
+    assert RuleBasedPricing([], name="empty").prices(
+        stocked_context(ten_percent_scenario, MONDAY_INDEX, "Mon", hour=10)
+    )
 
 
-def test_rule_based_policy_skips_unstocked_options(baseline_scenario):
-    context = stocked_context(baseline_scenario, MONDAY_INDEX, "Mon", hour=10)
+def test_rule_based_policy_skips_unstocked_options(ten_percent_scenario):
+    context = stocked_context(ten_percent_scenario, MONDAY_INDEX, "Mon", hour=10)
     context.inventory[("croissant", 0)] = 0
     decisions = RuleBasedPricing([PriceRule(level=0.5)], name="all").prices(context)
     assert ("croissant", 0) not in decisions
 
 
-def test_rule_level_off_the_ladder_raises_a_clear_error(baseline_scenario):
+def test_rule_level_off_the_ladder_raises_a_clear_error(ten_percent_scenario):
     policy = RuleBasedPricing([PriceRule(level=0.123)], name="bad")
     with pytest.raises(ValueError, match="price ladder"):
-        policy.prices(stocked_context(baseline_scenario, MONDAY_INDEX, "Mon", hour=10))
+        policy.prices(stocked_context(ten_percent_scenario, MONDAY_INDEX, "Mon", hour=10))
