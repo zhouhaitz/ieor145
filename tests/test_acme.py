@@ -7,7 +7,16 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from bakery_sim.acme import UNIT_COST_SHARE, acme_menu_table, build_acme_inputs, draw_appeals, load_acme_products
+from bakery_sim.acme import (
+    DEFAULT_POPULARITY_RATIO,
+    DEFAULT_SPREAD_FRACTION,
+    DEFAULT_VALUE_SCALE,
+    UNIT_COST_SHARE,
+    acme_menu_table,
+    build_acme_inputs,
+    draw_appeals,
+    load_acme_products,
+)
 from bakery_sim.config import scenario_from_dict, validate_scenario
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -73,7 +82,11 @@ def test_committed_config_matches_fresh_build():
 
 
 PRODUCT_IDS = [f"item-{index}" for index in range(41)]
-APPEAL_SETTINGS = {"popularity_ratio": 3.5, "value_scale": 0.6, "spread_fraction": 0.2}
+APPEAL_SETTINGS = {
+    "popularity_ratio": DEFAULT_POPULARITY_RATIO,
+    "value_scale": DEFAULT_VALUE_SCALE,
+    "spread_fraction": DEFAULT_SPREAD_FRACTION,
+}
 
 
 @pytest.fixture
