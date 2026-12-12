@@ -23,7 +23,8 @@ from scipy.optimize import minimize
 
 from bakery_sim.config import Scenario
 from bakery_sim.dataset import Dataset
-from bakery_sim.interfaces import NO_PURCHASE, OPTION_SEPARATOR
+from bakery_sim.interfaces import NO_PURCHASE, OPTION_SEPARATOR, OptionKey
+from bakery_sim.pricing import current_menu_price
 
 MIN_PRICE_COEFFICIENT = 1e-3  # alpha = 1/sigma lower bound, so sigma stays finite
 BETA_RIDGE_PENALTY = 1e-5  # per-row ridge on beta; negligible when walk-outs are observed
@@ -302,3 +303,154 @@ def level_recovery_table(choices: pd.DataFrame, scenario: Scenario) -> pd.DataFr
         for parameter in LEVEL_PARAMETERS
     ]
     return pd.DataFrame(rows, columns=["parameter", "true", "estimate", "relative_error"])
+
+
+# Price-aware MNL (Lecture 20): one mu per (product, age) copy and one shared alpha on the price level
+# l = price / current menu price, so P(i, a) = exp(mu_ia - alpha * l_ia) / (1 + sum over offered copies).
+# See docs/price_aware_mnl.md. Fitted by maximum likelihood on the door-counter choices (walk-outs included).
+MU_BOUNDS = (-20.0, 20.0)  # keeps mu finite for copies that were offered but never chosen
+
+
+@dataclass(frozen=True)
+class PriceAwareMnl:
+    """mu[(product_id, age)] is the copy's value at price level zero; alpha is the shared price sensitivity."""
+
+    mu: dict[OptionKey, float]
+    alpha: float
+
+
+@dataclass(frozen=True)
+class PriceAwareObservations:
+    """Picks flattened for the price-aware fit: per option entry its copy and price level."""
+
+    copies: list[OptionKey]  # every (product, age) that was ever offered; mu is estimated in this order
+    copy_index: np.ndarray  # per option entry: position of its copy in `copies`
+    price_level: np.ndarray  # per option entry: offered price / that day's menu price of the product
+    row_of_option: np.ndarray  # per option entry: which pick it belongs to
+    row_starts: np.ndarray  # per pick: index of its first option entry
+    chosen_entry: np.ndarray  # per pick: option entry that was chosen, -1 if the customer left
+
+    @property
+    def pick_count(self) -> int:
+        return len(self.row_starts)
+
+
+def build_price_aware_observations(choices: pd.DataFrame, scenario: Scenario) -> PriceAwareObservations:
+    """Parse every pick with something on the shelf; raises ValueError if there are none."""
+    picks = choices[choices["options"].fillna("") != ""]
+    if picks.empty:
+        raise ValueError("Cannot fit the price-aware MNL: the choices table has no picks with items on the shelf")
+    option_counts = picks["options"].str.count(OPTION_SEPARATOR).to_numpy() + 1
+    option_texts = OPTION_SEPARATOR.join(picks["options"]).split(OPTION_SEPARATOR)
+    text_codes, unique_texts = pd.factorize(pd.Series(option_texts))  # few distinct (product, age, price) texts
+    text_copies, text_prices = [], []
+    for text in unique_texts:
+        product_and_age, price_text = text.split(OPTION_PRICE_SEPARATOR)
+        product_id, age_text = product_and_age.split(OPTION_AGE_SEPARATOR)
+        text_copies.append((product_id, int(age_text)))
+        text_prices.append(float(price_text))
+    copies = sorted(set(text_copies))
+    copy_positions = {copy: position for position, copy in enumerate(copies)}
+    entry_copy = np.array([copy_positions[copy] for copy in text_copies])[text_codes]
+    entry_price = np.array(text_prices)[text_codes]
+
+    row_of_option = np.repeat(np.arange(len(picks)), option_counts)
+    day_positions, unique_days = pd.factorize(picks["day_index"])
+    menu_price_by_day_and_copy = np.array(
+        [
+            [current_menu_price(scenario, product_id, int(day_index)) for product_id, _ in copies]
+            for day_index in unique_days
+        ]
+    )
+    entry_menu_price = menu_price_by_day_and_copy[day_positions[row_of_option], entry_copy]
+    chosen_copy = np.array(
+        [
+            copy_positions.get((product_id, int(age)), -1)
+            for product_id, age in zip(picks["chosen_product_id"], picks["chosen_age"], strict=True)
+        ]
+    )
+    is_chosen_entry = entry_copy == chosen_copy[row_of_option]
+    chosen_entry = np.full(len(picks), -1)
+    chosen_entry[row_of_option[is_chosen_entry]] = np.flatnonzero(is_chosen_entry)
+    return PriceAwareObservations(
+        copies=copies,
+        copy_index=entry_copy,
+        price_level=entry_price / entry_menu_price,
+        row_of_option=row_of_option,
+        row_starts=np.concatenate([[0], np.cumsum(option_counts)[:-1]]),
+        chosen_entry=chosen_entry,
+    )
+
+
+def price_aware_negative_log_likelihood(
+    parameters: np.ndarray, observations: PriceAwareObservations
+) -> tuple[float, np.ndarray]:
+    """Average negative log-likelihood per pick and its gradient; parameters = [mu per copy..., alpha]."""
+    copy_count = len(observations.copies)
+    mu, alpha = parameters[:copy_count], parameters[copy_count]
+    utility = mu[observations.copy_index] - alpha * observations.price_level
+    row_maximum = np.maximum(np.maximum.reduceat(utility, observations.row_starts), 0.0)  # 0.0 = leaving
+    shifted_exponentials = np.exp(utility - row_maximum[observations.row_of_option])
+    denominator = np.exp(-row_maximum) + np.bincount(
+        observations.row_of_option, weights=shifted_exponentials, minlength=observations.pick_count
+    )
+    probability = shifted_exponentials / denominator[observations.row_of_option]
+    chosen = observations.chosen_entry[observations.chosen_entry >= 0]
+    log_likelihood = utility[chosen].sum() - (row_maximum + np.log(denominator)).sum()
+    mu_gradient = np.bincount(observations.copy_index, weights=probability, minlength=copy_count)
+    mu_gradient -= np.bincount(observations.copy_index[chosen], minlength=copy_count)
+    alpha_gradient = observations.price_level[chosen].sum() - probability @ observations.price_level
+    gradient = np.concatenate([mu_gradient, [alpha_gradient]])
+    return -log_likelihood / observations.pick_count, gradient / observations.pick_count
+
+
+def fit_price_aware_mnl(choices: pd.DataFrame, scenario: Scenario) -> PriceAwareMnl:
+    """
+    Maximum-likelihood price-aware MNL from a door-counter choices table (walk-outs included).
+
+    Price levels divide each offered price by that day's menu price, so a menu increase is handled.
+    A copy that was offered but never chosen would have mu -> -infinity, so every mu is bounded to [-20, 20].
+    """
+    observations = build_price_aware_observations(choices, scenario)
+    copy_count = len(observations.copies)
+    result = minimize(
+        price_aware_negative_log_likelihood,
+        np.concatenate([np.zeros(copy_count), [1.0]]),
+        args=(observations,),
+        jac=True,
+        method="L-BFGS-B",
+        bounds=[MU_BOUNDS] * copy_count + [(MIN_PRICE_COEFFICIENT, None)],
+        options={"maxiter": MAX_ITERATIONS, "gtol": GRADIENT_TOLERANCE, "ftol": 1e-14},
+    )
+    mu = {copy: float(value) for copy, value in zip(observations.copies, result.x[:copy_count], strict=True)}
+    return PriceAwareMnl(mu=mu, alpha=float(result.x[copy_count]))
+
+
+def purchase_probabilities(
+    model: PriceAwareMnl, offered_levels: dict[OptionKey, float]
+) -> dict[OptionKey | str, float]:
+    """Probability of each offered (product, age) at its price level, plus NO_PURCHASE for leaving; sums to 1."""
+    unknown_copies = [copy for copy in offered_levels if copy not in model.mu]
+    if unknown_copies:
+        raise KeyError(f"Copies {unknown_copies} were never offered in the history, so the model has no mu for them")
+    utilities = {copy: model.mu[copy] - model.alpha * level for copy, level in offered_levels.items()}
+    maximum_utility = max([0.0, *utilities.values()])  # 0.0 = leaving; subtracting the maximum keeps exp stable
+    weights = {copy: float(np.exp(utility - maximum_utility)) for copy, utility in utilities.items()}
+    weights[NO_PURCHASE] = float(np.exp(-maximum_utility))
+    total_weight = sum(weights.values())
+    return {option: weight / total_weight for option, weight in weights.items()}
+
+
+def true_price_aware_parameters(scenario: Scenario) -> PriceAwareMnl:
+    """True simulator parameters; for recovery tests and benchmarks only, never inside a policy."""
+    if len(scenario.customer_types) != 1:
+        raise ValueError("True price-aware parameters need exactly one customer type")
+    customer_type = scenario.customer_types[0]
+    spread_fraction = customer_type.wtp_spread_fraction
+    if spread_fraction is None:
+        raise ValueError("True price-aware parameters need wtp_spread_fraction to be set on the customer type")
+    mu = {}
+    for product_id, age in scenario.option_keys():
+        value_at_menu_price = customer_type.wtp_multiplier[product_id] * scenario.product(product_id).appeal
+        mu[(product_id, age)] = value_at_menu_price * customer_type.day_old_value_share**age / spread_fraction
+    return PriceAwareMnl(mu=mu, alpha=1.0 / spread_fraction)
