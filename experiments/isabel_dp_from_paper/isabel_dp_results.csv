@@ -1,6 +1,0 @@
-entry,revenue_mean,waste_units_mean,sell_through_mean,profit_mean,profit_gain_vs_baseline_mean,profit_gain_vs_baseline_std
-M1 static,3155.6,80.62,0.79,2019.52,0.0,0.0
-Section 6 stub,3239.4,78.54,0.81,2103.31,83.79,22.17
-"Zhao-Zheng, no cannibalization",2986.33,34.21,0.89,1850.25,-169.27,10.41
-Isabel DP (Zhao-Zheng + cannibalization),3332.97,78.91,0.79,2196.89,177.37,12.0
-"Isabel DP, hourly price changes",3329.33,78.6,0.79,2193.24,173.72,11.24
